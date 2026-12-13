@@ -1,0 +1,22 @@
+# Render Blueprint: one web service (game + accounts API + multiplayer
+# rooms on one port) and a Postgres database for accounts.
+# Render dashboard → New → Blueprint → pick this repository.
+services:
+  - type: web
+    name: mosquito
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mosquito-db
+          property: connectionString
+
+databases:
+  - name: mosquito-db
+    plan: free

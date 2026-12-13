@@ -1,0 +1,89 @@
+/* ---------- profile chip, friends, sign in ---------- */
+.social { position: fixed; inset: 0; z-index: 30; pointer-events: none; font-family: var(--text); color: var(--ink); }
+.social .btn.tiny { padding: 6px 9px; font-size: 10px; border-radius: 9px; letter-spacing: 0.1em; }
+.social input {
+  font: 600 15px var(--text); color: var(--ink); background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-edge); border-radius: 10px; padding: 11px 13px; outline: none; transition: border-color 0.2s; user-select: text; width: 100%; box-sizing: border-box;
+}
+.social input:focus { border-color: rgba(224, 35, 63, 0.7); }
+
+.so-bar { position: absolute; top: 22px; right: 24px; display: none; gap: 10px; align-items: stretch; pointer-events: auto; }
+.so-bar.on { display: flex; animation: scrIn 0.35s ease-out; }
+.so-chip, .so-friends { display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 7px; cursor: pointer; color: var(--ink); text-align: left; border-radius: 14px; transition: transform 0.15s; }
+.so-chip:hover, .so-friends:hover { transform: translateY(-1px); }
+.so-friends { padding: 7px 14px; font: 700 11px var(--display); letter-spacing: 0.16em; text-transform: uppercase; position: relative; }
+.so-friends svg { width: 18px; height: 18px; fill: currentColor; opacity: 0.85; }
+.so-friends b:not(:empty) { min-width: 18px; height: 18px; border-radius: 9px; background: #2fbf71; color: #04140b; font-size: 10px; display: grid; place-items: center; padding: 0 5px; letter-spacing: 0; }
+.so-friends b.req { background: #ef3550; color: #fff; }
+.so-av { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; font: 700 17px var(--display); font-style: normal;
+  background: linear-gradient(135deg, #ef3550, #6d0b1d); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25); }
+.so-av.big { width: 58px; height: 58px; border-radius: 16px; font-size: 26px; }
+.so-who { display: flex; flex-direction: column; gap: 1px; min-width: 96px; }
+.so-who b { font: 700 13px var(--display); letter-spacing: 0.04em; }
+.so-who small { font-size: 11px; color: var(--ink-dim); }
+.so-xp { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.12); overflow: hidden; margin-top: 3px; }
+.so-xp i, .so-xpbig i { display: block; height: 100%; background: linear-gradient(90deg, #ef3550, #ff9a5a); border-radius: inherit; transition: width 0.6s ease; }
+.so-chip em { font: 700 10px var(--display); font-style: normal; letter-spacing: 0.16em; text-transform: uppercase; color: #ff8a9b; padding-left: 4px; }
+
+/* modal */
+.so-modal { position: absolute; inset: 0; display: none; place-items: center; background: rgba(3, 4, 8, 0.55); pointer-events: auto; backdrop-filter: blur(3px); }
+.so-modal.on { display: grid; animation: scrIn 0.25s ease-out; }
+.so-card { position: relative; width: min(380px, 92vw); padding: 24px; box-sizing: border-box; }
+.so-x { position: absolute; top: 10px; right: 12px; background: none; border: 0; color: var(--ink-dim); font-size: 22px; cursor: pointer; line-height: 1; padding: 4px 8px; }
+.so-x:hover { color: var(--ink); }
+.so-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: rgba(255,255,255,0.05); padding: 4px; border-radius: 12px; margin: 6px 0 14px; }
+.so-tabs button { background: none; border: 0; color: var(--ink-dim); font: 700 11px var(--display); letter-spacing: 0.14em; text-transform: uppercase; padding: 10px; border-radius: 9px; cursor: pointer; }
+.so-tabs button.on { background: rgba(255,255,255,0.1); color: var(--ink); }
+.so-lead { font-size: 13px; color: var(--ink-dim); margin: 0 0 14px; }
+.so-card form { display: flex; flex-direction: column; gap: 8px; }
+.so-err { min-height: 18px; color: #ff9aa8; font-size: 13px; }
+.so-note { font-size: 12px; color: #c9f7d6; margin: 10px 0 0; min-height: 0; }
+.so-profile { display: flex; flex-direction: column; gap: 12px; }
+.so-ph { display: flex; align-items: center; gap: 14px; }
+.so-pn { font: 700 20px var(--display); }
+.so-pl { color: var(--ink-dim); font-size: 13px; }
+.so-xpbig { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.1); overflow: hidden; }
+.so-xptext { font-size: 12px; color: var(--ink-dim); margin-top: -6px; }
+.so-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.so-stats div { background: rgba(255,255,255,0.05); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 2px; }
+.so-stats span { font: 600 9px var(--display); letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-dim); }
+.so-stats b { font: 700 15px var(--display); }
+
+/* friends panel */
+.so-panel { position: absolute; top: 84px; right: 24px; bottom: 24px; width: min(360px, calc(100vw - 32px)); padding: 16px; box-sizing: border-box;
+  display: flex; flex-direction: column; pointer-events: auto; transform: translateX(calc(100% + 40px)); transition: transform 0.3s ease; overflow: hidden; }
+.so-panel.on { transform: none; }
+.so-panel > div:last-child { overflow-y: auto; flex: 1; margin: 0 -6px; padding: 0 6px; }
+.so-ph2 { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.so-ph2 b { font: 700 14px var(--display); letter-spacing: 0.18em; text-transform: uppercase; }
+.so-ph2 .so-x { position: static; }
+.so-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.so-msg { min-height: 16px; font-size: 12px; color: #c9f7d6; margin: 6px 0 4px; }
+.so-msg.bad { color: #ff9aa8; }
+.so-h { font: 700 10px var(--display); letter-spacing: 0.2em; text-transform: uppercase; color: var(--ink-dim); margin: 12px 0 6px; }
+.so-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 11px; transition: background 0.15s; }
+.so-row:hover { background: rgba(255,255,255,0.05); }
+.so-fn { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.so-fn b { font: 700 13px var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.so-fn small { font-size: 11px; color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.so-acts { display: flex; gap: 5px; align-items: center; }
+.so-del { background: none; border: 0; color: var(--ink-dim); cursor: pointer; font-size: 16px; padding: 2px 6px; border-radius: 6px; font-family: var(--display); }
+.so-del:hover { color: #ff9aa8; background: rgba(255,255,255,0.06); }
+.so-del[data-confirm="1"] { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: #ff9aa8; }
+.so-empty { font-size: 13px; color: var(--ink-dim); padding: 8px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: #5a5f6b; }
+.dot.menu, .dot.solo { background: #2fbf71; box-shadow: 0 0 8px rgba(47,191,113,0.7); }
+.dot.lobby { background: #ffc24a; box-shadow: 0 0 8px rgba(255,194,74,0.7); }
+.dot.night { background: #ef3550; box-shadow: 0 0 8px rgba(239,53,80,0.8); animation: evPulse 1.6s ease-in-out infinite; }
+
+/* invites */
+.so-invites { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; pointer-events: auto; }
+.so-invite { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; font-size: 13px; animation: scrIn 0.3s ease-out; }
+.so-invite .so-x { position: static; font-size: 18px; }
+
+@media (max-width: 720px) {
+  .so-bar { top: 12px; right: 12px; gap: 6px; }
+  .so-friends span { display: none; }
+  .so-who { min-width: 0; }
+  .so-panel { top: 70px; right: 12px; bottom: 12px; }
+}
