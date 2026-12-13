@@ -22,6 +22,8 @@ export const BANK_RATE = 2.5;
 const SPAWN_SHIELD = 2;
 /** Last seconds of the night when banked blood counts double. */
 export const DAWN_RUSH = 45;
+/** Extra share for banking a completely full belly in one trip. */
+export const FULL_TANK_BONUS = 0.2;
 const POWER_CUT = 35;
 
 export type V3 = [number, number, number];
@@ -79,6 +81,8 @@ export interface SimPlayer extends PlayerStats {
   victims: Record<string, number>;
   /** Insecticide in the body 0..1 (1 = dead). */
   tox: number;
+  /** This bank run started with a completely full belly (earns a bonus). */
+  fullLoad: boolean;
 }
 
 export type Splat =
@@ -299,7 +303,7 @@ export class NightSim {
   addPlayer(id: string, name: string, skin: number): SimPlayer {
     const p: SimPlayer = {
       id, name, skin, r: null, life: 0, rejects: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), alive: true, respawnIn: 0, shield: SPAWN_SHIELD,
-      carried: 0, feedT: 0, sucking: false, bankRun: 0, victims: {}, tox: 0,
+      carried: 0, feedT: 0, sucking: false, bankRun: 0, victims: {}, tox: 0, fullLoad: false,
       banked: 0, drunk: 0, bites: 0, deaths: 0, closest: 99, favourite: '',
     };
     this.players.set(id, p);
@@ -429,7 +433,7 @@ export class NightSim {
         const amt = Math.min(BLOOD_CAPACITY - p.carried, SUCK_RATE * sweet * dt);
         p.carried += amt;
         p.drunk += amt;
-        if (p.carried >= BLOOD_CAPACITY - 1e-6) this.ev.feed('Full! Take it to the bucket in the bathroom', 'good', p.id);
+        if (p.carried >= BLOOD_CAPACITY - 1e-6) this.ev.feed('Full! Bank it all at the bucket in the bathroom for +20%', 'good', p.id);
       }
     } else {
       p.feedT = 0;
@@ -453,6 +457,7 @@ export class NightSim {
     // banking at the nest
     const nest = r.st === 2 && !r.at ? this.nestNear(p.pos) : null;
     if (nest && p.carried > 0) {
+      if (p.bankRun === 0) p.fullLoad = p.carried >= BLOOD_CAPACITY - 1e-3;
       const amt = Math.min(p.carried, BANK_RATE * dt);
       const mul = this.rushOn ? 2 : 1;
       p.carried -= amt;
@@ -460,6 +465,14 @@ export class NightSim {
       p.bankRun += amt * mul;
       if (p.carried <= 1e-4) {
         p.carried = 0;
+        // a full belly brought home in one go is worth a fifth more
+        if (p.fullLoad) {
+          const bonus = p.bankRun * FULL_TANK_BONUS;
+          p.banked += bonus;
+          p.bankRun += bonus;
+          this.ev.feed(`Full-tank bonus +${bonus.toFixed(1)} µL`, 'good', p.id);
+          p.fullLoad = false;
+        }
         this.ev.feed(`Banked ${p.bankRun.toFixed(1)} µL · total ${p.banked.toFixed(1)} µL`, 'good', p.id);
         if (this.players.size > 1) this.ev.feed(`${p.name} banked ${p.bankRun.toFixed(1)} µL`, 'info');
         p.bankRun = 0;

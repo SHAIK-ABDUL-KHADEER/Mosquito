@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import * as TX from '../world/textures';
+import { addSkinScattering, clothMaterial, hairMaterial } from './realism';
 
 /**
  * A human in the house: the Blender-built body (public/models/human.glb,
@@ -175,11 +176,15 @@ function patterned(g: Garment): TX.TextureSet {
 function makeSkin(tone: string): THREE.MeshPhysicalMaterial {
   const t = skinTextures();
   const col = new THREE.Color(tone);
-  return new THREE.MeshPhysicalMaterial({
-    color: col, map: t.map, bumpMap: t.bump, bumpScale: 0.6, roughness: 0.5,
-    sheen: 0.5, sheenRoughness: 0.45, sheenColor: col.clone().lerp(new THREE.Color(0.9, 0.35, 0.3), 0.6).multiplyScalar(0.5),
-    clearcoat: 0.08, clearcoatRoughness: 0.4,
+  const m = new THREE.MeshPhysicalMaterial({
+    color: col, map: t.map, bumpMap: t.bump, bumpScale: 0.6, roughness: 0.52,
+    // skin's specular is weak (F0 ≈ 0.028) and slightly oily
+    specularIntensity: 0.55,
+    sheen: 0.35, sheenRoughness: 0.5, sheenColor: col.clone().lerp(new THREE.Color(0.9, 0.35, 0.3), 0.6).multiplyScalar(0.4),
+    clearcoat: 0.12, clearcoatRoughness: 0.45,
   });
+  addSkinScattering(m);
+  return m;
 }
 
 // ------------------------------------------------------------------ IK helpers
@@ -353,7 +358,7 @@ export class Human {
     const lips = makeSkin('#' + lipCol.getHexString());
     lips.roughness = 0.32;
     lips.clearcoat = 0.4;
-    const hair = new THREE.MeshStandardMaterial({ color: sp.hairColor, map: hairTexture(), roughness: 0.55, bumpMap: hairTexture(), bumpScale: 0.8 });
+    const hair = hairMaterial(sp.hairColor, hairTexture());
     const cloth: Record<string, THREE.Material> = {};
     const garment = (z: Zone) => {
       const g = sp.clothes[z];
@@ -361,7 +366,7 @@ export class Human {
       const key = `${g.color}:${g.pattern ?? ''}:${g.color2 ?? ''}`;
       if (!cloth[key]) {
         const set = patterned(g);
-        cloth[key] = new THREE.MeshStandardMaterial({ map: set.map, bumpMap: set.bump ?? null, bumpScale: 0.5, roughness: 0.92, sheen: 0 } as THREE.MeshStandardMaterialParameters);
+        cloth[key] = clothMaterial(set.map, set.bump ?? null, g.color);
       }
       return cloth[key];
     };

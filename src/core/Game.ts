@@ -20,6 +20,8 @@ import { Menu, type MenuChoice, type Screen } from '../ui/Menu';
 import { settings, setSetting, onSettings, type Quality } from '../ui/settings';
 import { Minimap } from '../ui/Minimap';
 import { Social } from '../ui/Social';
+import { TouchControls } from '../ui/TouchControls';
+import { keyName } from './device';
 import { account } from '../net/Account';
 import { renderSkinThumbs } from '../ui/thumbs';
 import type { LobbyInfo } from '../net/protocol';
@@ -32,7 +34,7 @@ import { BLOOD_CAPACITY, NightSim, RESPAWN_TIME, type KillEvent, type PlayerRepo
 import { LocalSession, NetSession, type Session, type SessionHandlers, type HumanView } from '../net/Session';
 import { Remotes } from '../net/Remotes';
 
-const key = (k: string) => `<span class="key">${k}</span>`;
+const key = (k: string) => `<span class="key">${keyName(k)}</span>`;
 
 
 /** Macro-lens finish: chromatic fringing, vignette and film grain. */
@@ -107,6 +109,7 @@ export class Game {
   private splats = new Splats();
   private hazards!: HazardView;
   private social!: Social;
+  private touch: TouchControls | null = null;
   private session: Session | null = null;
   private remotes!: Remotes;
   private life = 0;
@@ -124,7 +127,8 @@ export class Game {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // AgX rolls highlights off gently and keeps skin and lamp light from going orange
+    this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
@@ -197,6 +201,11 @@ export class Game {
       leave: () => this.leaveToTitle(),
     }, SKINS, this.skinIndex);
     this.input.onLockChange = (locked) => this.onLock(locked);
+    if (this.input.touch) {
+      this.touch = new TouchControls(this.hud.root, this.input, () => this.input.unlock());
+      this.hud.root.classList.add('touch');
+      document.documentElement.classList.add('touch');
+    }
     this.social = new Social(document.body, {
       join: (code) => this.joinFriend(code),
       room: () => (this.session?.online ? this.session.code : null),
@@ -276,7 +285,7 @@ export class Game {
 
   private onLock(locked: boolean): void {
     if (locked) {
-      if (!this.session || this.mode !== 'night') return void document.exitPointerLock();
+      if (!this.session || this.mode !== 'night') return void this.input.unlock();
       this.playing = true;
       this.viewOff.x = this.viewOff.y = 0;
       this.camera.clearViewOffset();
@@ -284,7 +293,7 @@ export class Game {
       this.hud.setPlaying(true);
       if (!this.flown) {
         this.flown = true;
-        this.hud.toast('Find the family · land on bare skin · hold E to bite', 3600);
+        this.hud.toast(this.input.touch ? 'Find the family · land on bare skin · hold BITE' : 'Find the family · land on bare skin · hold E to bite', 3600);
       }
       return;
     }
@@ -367,6 +376,7 @@ export class Game {
       this.updateDeath(dt);
     } else if (this.playing) {
       p.update(dt, this.input, this.camera);
+      this.touch?.update(p);
       this.chase.update(dt, p);
       this.feedingSounds(dt);
     } else {
@@ -505,7 +515,7 @@ export class Game {
     this.playing = false;
     this.hud.setPlaying(false);
     this.buzz.update(0, 0, false);
-    if (document.pointerLockElement) document.exitPointerLock();
+    this.input.unlock();
   }
 
   private leaveToTitle(): void {
@@ -720,7 +730,7 @@ export class Game {
       const sens = SENSITIVITY[a.bone.name.replace(/_[LR]$/, '')] ?? 1;
       if (p.feeding === 'suck') context = `Drinking · ${p.carried.toFixed(1)} / ${BLOOD_CAPACITY} µL`;
       else if (p.feeding === 'probe') context = 'Probing for a capillary…';
-      else if (p.carried >= BLOOD_CAPACITY - 1e-3) context = `Full! ${key('F')} fly to the bucket in the bathroom`;
+      else if (p.carried >= BLOOD_CAPACITY - 1e-3) context = `Full! ${key('F')} fly to the bucket in the bathroom · +20% for a full load`;
       else if (!a.skin) context = `<span class="bad">${where} · clothes, can't bite through</span><span class="hint">find bare skin</span>`;
       else context = `${key('E')} Hold to bite ${where}<span class="hint">${sens >= 1.3 ? 'very sensitive spot' : sens <= 0.7 ? 'less sensitive spot' : ''}</span>`;
     } else if (this.nestNear()) context = p.carried > 0 ? 'Banking blood in the nest…' : 'The nest · bring blood here';
@@ -835,7 +845,7 @@ export class Game {
       const d = Math.max(8, l.light.position.distanceTo(cam));
       illum += I / (d * d);
     }
-    const target = 1.05 * Math.min(1, Math.pow(14 / Math.max(illum, 1e-3), 0.75));
+    const target = 1.3 * Math.min(1, Math.pow(14 / Math.max(illum, 1e-3), 0.75)); // AgX needs a little more exposure than ACES
     const k = 1 - Math.exp(-dt * (target < this.exposure ? 3.5 : 1.2)); // pupils close faster than they open
     this.exposure += (target - this.exposure) * k;
     this.renderer.toneMappingExposure = this.exposure;

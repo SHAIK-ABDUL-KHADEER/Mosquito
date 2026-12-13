@@ -2,6 +2,7 @@ import './menu.css';
 import type { MosquitoSkin } from '../player/MosquitoModel';
 import type { LobbyInfo } from '../net/protocol';
 import { SPECIES_INFO } from './species';
+import { TOUCH } from '../core/device';
 import { settings, setSetting, resetSettings, onSettings, type Settings, type Quality } from './settings';
 
 /**
@@ -143,7 +144,7 @@ export class Menu {
           <div class="r-time">23:00</div>
           <div class="wordmark small" data-el="rTitle">NIGHT FALLS</div>
           <div class="r-sub" data-el="rSub"></div>
-          <button class="cta" data-act="fly" data-el="flyBtn">Click to fly</button>
+          <button class="cta" data-act="fly" data-el="flyBtn">${TOUCH ? 'Tap to fly' : 'Click to fly'}</button>
           <div class="r-tip" data-el="rTip"></div>
         </div>
       </div>
@@ -436,7 +437,7 @@ export class Menu {
   setReadyScreen(opts: { online: boolean; code: string; resume: boolean }): void {
     this.el.rTitle.textContent = opts.resume ? 'BACK TO THE NIGHT' : 'NIGHT FALLS';
     this.el.rSub.innerHTML = opts.online ? `Room <b>${esc(opts.code)}</b> · the family is going to bed` : 'Solo night · the family is going to bed';
-    this.el.flyBtn.textContent = opts.resume ? 'Click to resume' : 'Click to fly';
+    this.el.flyBtn.textContent = `${TOUCH ? 'Tap' : 'Click'} to ${opts.resume ? 'resume' : 'fly'}`;
     const tips = [
       'Bare skin only: clothes are too thick to bite through.',
       'Sleeping people notice less. Grandpa is a heavy sleeper.',

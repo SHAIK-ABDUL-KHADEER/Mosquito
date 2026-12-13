@@ -1,3 +1,5 @@
+import { TOUCH } from '../core/device';
+
 /**
  * Player settings, kept in localStorage. One shared object: read it
  * anywhere, change it through set() so listeners (audio, renderer, camera)
@@ -26,15 +28,16 @@ export interface Settings {
 }
 
 export const DEFAULTS: Settings = {
-  sensitivity: 1,
+  sensitivity: TOUCH ? 1.4 : 1,
   invertY: false,
   fov: 68,
   master: 0.8,
   wings: 1,
   effects: 1,
   others: 1,
-  quality: 'high',
-  dof: true,
+  // phones: lighter rendering and no depth of field by default
+  quality: TOUCH ? 'low' : 'high',
+  dof: !TOUCH,
   shake: true,
   nameTags: true,
   minimap: true,

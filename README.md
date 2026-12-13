@@ -9,16 +9,21 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 in Chrome or Edge. One `npm run dev` starts both the game and the multiplayer server (Colyseus runs inside the Vite dev server).
+Open http://localhost:5173 in Chrome or Edge. One `npm run dev` starts the game, the multiplayer server (Colyseus runs inside the Vite dev server) and the accounts API. Locally, accounts are kept in `data/accounts.json` (not committed).
 
 - **Quick match**: joins any open room (up to 8 mosquitoes) or makes one. The night starts when everyone is ready, or 30 s after a second player arrives.
 - **Private room**: shows a 4-letter code in the lobby; friends type it and press **Join**. The host can start the night at any time.
 - **Play solo**: the same night, simulated in your browser (time stops while paused).
+- **Sign in / Create account** (top-right): your name, level and friends on any device. Guests can play too; their XP comes with them when they sign up.
+- **Friends** (top-right): add players by name, accept requests, see who is online, in a lobby or mid-night (with the room code), **Join** them or **Invite** them to your room.
+- **Levels**: every night earns XP (blood banked, bites, a win bonus). New species unlock at levels 2–15.
 - **Species** (bottom-left of the title) opens the hangar; **Settings** has sensitivity, field of view, four volume levels, graphics quality and interface options, all saved in the browser.
 
-To play with others on your Wi-Fi, run `npm run dev -- --host` and give them the "Network" address it prints. Playing over the internet needs hosting (Phase 9).
+To play with others on your Wi-Fi, run `npm run dev -- --host` and give them the "Network" address it prints. For the internet, deploy it (below).
 
-Headless checks: `npx tsx server/dev/smoke.ts` (the simulation) and, with the dev server running, `npx tsx server/dev/lobby-check.ts` (two bots through the lobby into a night).
+Production locally: `npm run build` then `npm start` (one Node process serves the game, the API and the rooms on `$PORT`, default 2567). Set `DATABASE_URL` to use Postgres for accounts.
+
+Headless checks: `npx tsx server/dev/smoke.ts` (the simulation), `npx tsx server/dev/hazards-check.ts` (spray, fumes, fan, power cut, dawn rush) and, with the dev server running, `npx tsx server/dev/lobby-check.ts` (two bots through the lobby into a night).
 
 ## Controls
 
@@ -38,6 +43,25 @@ Headless checks: `npx tsx server/dev/smoke.ts` (the simulation) and, with the de
 | M | Sound on/off |
 | H | Hide help |
 
+On phones and tablets (touch screens) the game shows on-screen controls instead: a stick under your left thumb, drag on the right half to look, and buttons for Bite, Land / Take off, Up, Down, Boost (with a stamina ring) and Glide. Tapping Fly goes full-screen; it plays best sideways. Add `?touch=1` to the address to try the touch layout on a computer.
+
+## The night
+
+- **The family**: Dad on the sofa (lights a mosquito coil, switches on the ceiling fan when hunting, dozes off if left alone), Mum in the kitchen (insecticide spray when you're out of reach), Arjun at the desk (electric racket), Grandpa asleep (wakes, switches on the lamp, plugs in a repellent).
+- **Fumes** build up inside spray clouds, coil smoke and the repellent's haze: the **Fumes** bar fills, the screen turns green; get out before it's full. The **ceiling fan** pushes you down and drowns out your buzz.
+- **Events**: one person's blood is **extra sweet** each night (50% faster drinking), a **power cut** darkens the house for 35 s, and in the last 45 s the **dawn rush** doubles banked blood.
+- **Full-tank bonus**: bank a completely full belly in one trip for +20%.
+- **Medals** at dawn: Queen of the night, Blood bank, Untouchable, Close shave, Serial biter and more.
+
+## Deploy to Render
+
+The repo has a Render Blueprint (`render.yaml`): one web service (game + API + rooms) and a Postgres database for accounts.
+
+1. Sign in at https://render.com (GitHub sign-in is easiest).
+2. **New → Blueprint**, pick this repository, then **Apply**. Render creates `mosquito` (web) and `mosquito-db` (Postgres) and wires `DATABASE_URL` itself.
+3. Wait for the first build (a few minutes). The game is at the `https://mosquito-….onrender.com` address Render shows.
+
+Notes: free web services sleep after 15 minutes without visitors (the first visit then takes ~1 minute to wake). Render's free Postgres expires after 30 days; for accounts that last, upgrade it, or point `DATABASE_URL` at a free Postgres elsewhere (e.g. Neon) in the service's **Environment** settings. Every push to `main` redeploys.
 ## Status
 
 - [x] Phase 0–1: project setup, flight, landing, walking on any surface, test bedroom, HUD, post-processing
@@ -46,7 +70,11 @@ Headless checks: `npx tsx server/dev/smoke.ts` (the simulation) and, with the de
 - [x] Phase 4: the family (blender/build_human.py → public/models/human.glb): 4 people dressed per person, 8 pose clips + code IK (slap, clap, racket, scratch, lamp, head look); hearing/touch/sight AI; biting bare skin, swats and death, banking blood in the bathroom bucket, 6-minute night with dawn results
 - [x] Phase 5: multiplayer: Colyseus rooms (quick match, private 4-letter codes, 8 players), the server runs the family and counts every drop; smooth remote mosquitoes with name tags and 3D buzz, scoreboard, shared kill feed, dawn ranking and automatic next night
 - [x] Phase 6: UI: loading screen with progress, title, hangar with species portraits and facts, settings, room lobby (ready-up, host start, countdown), pause menu, minimap
-- [ ] Phase 7–9: skins and content, polish, deploy
+- [x] Phase 7: 14 species (unlocked by level), the family's spray / coil / fan / repellent, fumes, power cuts, sweet blood, dawn rush, full-tank bonus, medals
+- [x] Accounts, XP and levels, friends with online status, join and invite
+- [x] Phones and tablets: touch controls, responsive menus and HUD, lighter graphics by default
+- [x] More natural shading: skin light scattering, fabric sheen and folds, hair highlights, AgX tone mapping
+- [x] Deploy: production server (`server/main.ts`), Render Blueprint
 
 ## Code map
 
@@ -61,7 +89,14 @@ Headless checks: `npx tsx server/dev/smoke.ts` (the simulation) and, with the de
 - `src/net/Session.ts`: LocalSession (solo) and NetSession (Colyseus client): same interface for the game
 - `src/net/Remotes.ts`: other players' mosquitoes (interpolated 100 ms behind, pinned to skin when biting), name tags, positional buzz
 - `server/NightRoom.ts`: the Colyseus room: codes, player reports, 20 snapshots/s, results and the next night
-- `server/index.ts`: server entry (rooms)
+- `server/index.ts`: server entry (rooms + accounts API); `server/main.ts`: production entry (static files + API + rooms on $PORT)
+- `server/accounts/`: accounts API (`api.ts`: sign-up/in, friends, presence, invites, XP) and storage (`store.ts`: Postgres or a JSON file)
+- `src/net/Account.ts`: the signed-in account in the browser, guest XP, friends polling; `src/net/levels.ts`: XP/level maths shared with the server
+- `src/ui/Social.ts`: profile chip, sign-in window, friends panel, invites
+- `src/ui/TouchControls.ts` / `touch.css`: phone controls and phone HUD layout; `src/core/device.ts`: touch detection
+- `src/sim/Hazards.ts`: spray puffs, coil smoke, repellent, fan wind (shared by server and client); `src/fx/HazardView.ts` draws them
+- `src/humans/realism.ts`: skin scattering, cloth and hair materials
+- `src/ui/medals.ts`: dawn medals
 - `src/config.ts`: all tuning values (units are centimetres)
 - `src/core/Game.ts`: renderer, post-processing, main loop
 - `src/player/MosquitoController.ts`: flight, landing, wall-walking

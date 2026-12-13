@@ -2,6 +2,8 @@ import './hud.css';
 import type { MosquitoController } from '../player/MosquitoController';
 import type { MosquitoSkin } from '../player/MosquitoModel';
 import { CFG } from '../config';
+import { keyName } from '../core/device';
+import { medalsFor } from './medals';
 import { BLOOD_CAPACITY } from '../player/MosquitoController';
 
 /** Everything the HUD shows about the night beyond the mosquito itself. */
@@ -47,7 +49,7 @@ export interface NightStats {
   favourite: string;
 }
 
-const k = (label: string) => `<span class="key">${label}</span>`;
+const k = (label: string) => `<span class="key">${keyName(label)}</span>`;
 
 /** Turns a mesh name like "Wall_Back_L" or "BedFrame" into "Wall" / "Bed Frame". */
 export function prettySurface(name: string): string {
@@ -200,6 +202,8 @@ export class Hud {
     this.results = r;
     r.className = 'overlay results';
     const row = (label: string, v: string) => `<div class="r-row"><span>${label}</span><b>${v}</b></div>`;
+    const place = Math.max(0, board.findIndex((b) => b.id === myId));
+    const medals = medalsFor(st, place, board.length);
     r.innerHTML = `
       <div class="inner">
         <div class="dawn">05:00 · DAWN</div>
@@ -212,6 +216,7 @@ export class Hud {
           ${row('Closest escape', st.closest < 99 ? st.closest.toFixed(1) + ' cm' : '—')}
           ${row('Favourite victim', st.favourite || '—')}
         </div>
+        ${medals.length ? `<div class="r-medals">${medals.map((m) => `<div class="medal"><i>${m.icon}</i><b>${m.name}</b><small>${m.why}</small></div>`).join('')}</div>` : ''}
         ${board.length > 1 ? `<div class="r-board">${board.map((b, i) => `<div class="r-place${b.id === myId ? ' me' : ''}"><span>${['🥇', '🥈', '🥉'][i] ?? i + 1}</span><span>${escapeHtml(b.name)}</span><b>${b.banked.toFixed(1)} µL</b></div>`).join('')}</div>` : ''}
         ${nextIn !== null ? `<div class="r-next" data-el="next">Back to the lobby in ${nextIn}s</div><div><span class="cta ghost" data-el="again">Leave room</span></div>` : `<div><span class="cta" data-el="again">Fly another night</span></div>`}
       </div>`;
