@@ -38,6 +38,8 @@ export interface BrainHost {
 
 export type Mode = 'calm' | 'annoyed' | 'hunting';
 export type Kind = 'slap' | 'clap' | 'swing' | 'scratch' | 'lamp' | 'shoo' | 'spray' | 'device';
+/** What a player playing this person can order. */
+export type PilotKind = 'slap' | 'clap' | 'swing' | 'spray' | 'lamp' | 'device';
 
 let nextActionId = 1;
 
@@ -90,6 +92,7 @@ export class HumanBrain {
   }
 
   stateLabel(): string {
+    if (this.pilot) return this.pilot.name;
     if (this.asleep) return this.awareness > 35 ? 'Stirring' : this.human.spec.pose === 'sofa' ? 'Dozing' : 'Asleep';
     if (this.action?.kind === 'spray') return 'Spraying!';
     if (this.action && ['slap', 'clap', 'swing'].includes(this.action.kind)) return 'Swatting!';
@@ -105,8 +108,80 @@ export class HumanBrain {
   private dozeFor = 0;
   /** 0..1: a running fan drowns out the whine. */
   fanNoise = 0;
+  /** A player is this person: no senses or decisions of its own, only their orders. */
+  pilot: { id: string; name: string } | null = null;
+  /** Where the player is looking (world). */
+  readonly pilotLook = new THREE.Vector3();
+
+  /**
+   * A player's order. Returns false if the hands are busy. `bone`: the
+   * target sits on this person's own body (follow it there).
+   */
+  command(kind: PilotKind, target: THREE.Vector3, victim = '', extra?: { bone?: THREE.Bone; lamp?: string; on?: boolean; device?: string }): boolean {
+    const a = this.action;
+    if (a && a.t < a.windup + a.strike) return false;
+    if (this.cooldown > 0) return false;
+    this.action = null;
+    const H = this.human;
+    let side = this.nearSide(target);
+    const bone = extra?.bone;
+    if (bone && bone.name.endsWith(`_${side}`) && /arm|hand|fingers|thumb/.test(bone.name)) side = side === 'L' ? 'R' : 'L';
+    const data = bone ? { bone, local: bone.worldToLocal(target.clone()) } : undefined;
+    switch (kind) {
+      case 'slap': case 'clap': case 'swing': {
+        const windup = { slap: 0.22, clap: 0.26, swing: 0.27 }[kind];
+        this.start({ kind, side: kind === 'swing' ? 'R' : side, windup, strike: 0.1, recover: 0.35, target: target.clone(), victim, data });
+        this.host.sfx('swish', target, 0.3);
+        break;
+      }
+      case 'spray':
+        if (this.sprayCooldown > 0 || !H.spec.tools?.includes('spray')) return false;
+        this.start({ kind: 'spray', side: 'R', windup: 0.3, strike: 1.1, recover: 0.4, target: target.clone(), victim });
+        this.sprayCooldown = 5;
+        break;
+      case 'lamp':
+        if (!extra?.lamp) return false;
+        this.start({ kind: 'lamp', side, windup: 0.35, strike: 0.12, recover: 0.35, target: target.clone(), data: { lamp: extra.lamp, on: !!extra.on } });
+        break;
+      case 'device':
+        if (!extra?.device) return false;
+        this.start({ kind: 'device', side, windup: 0.5, strike: 0.3, recover: 0.5, target: target.clone(), data: { device: extra.device } });
+        break;
+    }
+    this.cooldown = 0.12;
+    return true;
+  }
+
+  /** Swat target to follow during the windup (a player's aim-assisted swat). */
+  track(id: string, pos: THREE.Vector3) {
+    this.known.pos.copy(pos);
+    this.known.t = 0;
+    this.known.id = id;
+  }
+
+  private updatePiloted(dt: number) {
+    const H = this.human;
+    this.time += dt;
+    this.cooldown -= dt;
+    this.sprayCooldown -= dt;
+    this.known.t += dt;
+    this.awareness = 0;
+    this.mode = 'hunting';
+    this.asleep = false;
+    const L = H.look;
+    L.pos.lerp(this.pilotLook, 1 - Math.exp(-12 * dt));
+    L.weight = THREE.MathUtils.damp(L.weight, 1, 6, dt);
+    // the spray follows the player's aim
+    if (this.action?.kind === 'spray') this.action.target.copy(this.pilotLook);
+    this.runAction(dt);
+    H.eyesClosed = THREE.MathUtils.damp(H.eyesClosed, 0, 6, dt);
+    H.setClip(H.standing ? 'Stand_Idle' : H.alertClip());
+    H.racketOut = H.spec.weapon === 'racket';
+    H.canOut = !!H.spec.tools?.includes('spray') && this.action?.kind === 'spray';
+  }
 
   update(dt: number, mosquitoes: MosquitoSense[]) {
+    if (this.pilot) return this.updatePiloted(dt);
     this.time += dt;
     this.sprayCooldown -= dt;
     const H = this.human;
@@ -367,7 +442,7 @@ export class HumanBrain {
         const r = { hand: 8.5, clap: 7.5, racket: 14 }[weapon] * H.scale;
         const victims = this.host.strike(H, at, r, weapon);
         this.host.sfx(weapon === 'racket' ? (victims.length ? 'zap' : 'swish') : weapon === 'clap' ? 'clap' : 'slap', at, 1);
-        this.cooldown = victims.length ? 2.5 : 0.9 + Math.random() * 0.8;
+        this.cooldown = this.pilot ? 0.15 : victims.length ? 2.5 : 0.9 + Math.random() * 0.8;
         if (victims.length) {
           this.awareness = Math.max(0, this.awareness - 45);
           this.known.t = 99;
@@ -404,6 +479,8 @@ export class HumanBrain {
     const v = (x: THREE.Vector3) => [r1(x.x), r1(x.y), r1(x.z)] as [number, number, number];
     return {
       clip: H.clipName, eyes: +H.eyesClosed.toFixed(2), racket: H.racketOut, can: H.canOut,
+      pos: v(H.root.position), yaw: +H.root.rotation.y.toFixed(3), st: H.standing ? 1 : 0, wk: r1(H.walkSpeed),
+      ...(this.pilot ? { pid: this.pilot.id, pn: this.pilot.name } : {}),
       look: [...v(H.look.pos), +H.look.weight.toFixed(2)],
       aw: +this.awareness.toFixed(1), label: this.stateLabel(), threat: +this.threat.toFixed(2), tt: this.threatTarget,
       act: a ? {
@@ -419,6 +496,16 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
 
 export interface HumanNet {
   clip: string;
+  /** Where they are (root, on the floor), facing, standing up, walking speed. */
+  pos?: [number, number, number];
+  yaw?: number;
+  st?: 0 | 1;
+  wk?: number;
+  /** The player playing them (id, name). */
+  pid?: string;
+  pn?: string;
+  /** Mosquitoes killed tonight. */
+  k?: number;
   eyes: number;
   racket: boolean;
   can?: boolean;
@@ -514,6 +601,12 @@ export class HumanPuppet {
   private lookTarget = new THREE.Vector3();
   private lookWeight = 0;
   private eyes = 0;
+  /** I am playing this person: my own controller moves them, not the server. */
+  local = false;
+  pilotName = '';
+  kills = 0;
+  private pos: THREE.Vector3 | null = null;
+  private yaw = 0;
 
   constructor(readonly human: Human) {
     this.eyes = human.spec.pose === 'sleep' ? 1 : 0;
@@ -534,6 +627,17 @@ export class HumanPuppet {
 
   apply(n: HumanNet) {
     this.net = n;
+    this.pilotName = n.pn ?? '';
+    this.kills = n.k ?? 0;
+    if (!this.local) {
+      this.human.setStanding(!!n.st);
+      if (n.pos && n.st) {
+        this.pos ??= new THREE.Vector3();
+        this.pos.set(...n.pos);
+        this.yaw = n.yaw ?? 0;
+      } else this.pos = null;
+      this.human.walkSpeed = n.wk ?? 0;
+    }
     this.awareness = n.aw;
     this.label = n.label;
     this.threatTarget = n.tt;
@@ -564,6 +668,14 @@ export class HumanPuppet {
   update(dt: number) {
     const H = this.human;
     const n = this.net;
+    if (this.pos && !this.local && H.standing) {
+      // glide to where the server says they are
+      if (H.root.position.distanceTo(this.pos) > 150) H.root.position.copy(this.pos);
+      else H.root.position.lerp(this.pos, 1 - Math.exp(-12 * dt));
+      let d = this.yaw - H.root.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      H.root.rotation.y += d * (1 - Math.exp(-12 * dt));
+    }
     if (n) {
       H.setClip(n.clip);
       H.racketOut = n.racket;

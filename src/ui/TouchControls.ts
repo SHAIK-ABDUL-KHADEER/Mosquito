@@ -50,9 +50,11 @@ export class TouchControls {
 
     // hold buttons and tap buttons
     this.root.querySelectorAll<HTMLElement>('[data-key],[data-tap]').forEach((b) => {
-      const code = b.dataset.key ?? b.dataset.tap!;
+      // what a button does can change (mosquito / person), so read it on each press
+      let code = '';
       const down = (e: PointerEvent) => {
         e.preventDefault();
+        code = b.dataset.key ?? b.dataset.tap!;
         capture(b, e.pointerId);
         b.classList.add('on');
         this.input.setKey(code, true);
@@ -61,7 +63,7 @@ export class TouchControls {
       };
       const up = () => {
         b.classList.remove('on');
-        if (b.dataset.key) this.input.setKey(code, false);
+        if (code && b.dataset.key) this.input.setKey(code, false);
         if (code === 'Tab') window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Tab' }));
       };
       b.addEventListener('pointerdown', down);
@@ -139,6 +141,32 @@ export class TouchControls {
     this.input.setAnalog('KeyA', dx < 0 ? ease(dx) : 0);
     this.input.setAnalog('KeyS', dy > 0 ? ease(dy) : 0);
     this.input.setAnalog('KeyW', dy < 0 ? ease(dy) : 0);
+  }
+
+  /**
+   * Mosquito buttons, or a person's: SWAT, CLAP, ITCH (slap a biter),
+   * ZOOM (squint), LAMP and their tool.
+   */
+  setRole(role: 'mosquito' | 'human', tool?: { code: string; label: string }) {
+    const set = (sel: string, kind: 'key' | 'tap', code: string, label: string) => {
+      const b = this.root.querySelector<HTMLElement>(sel);
+      if (!b) return;
+      delete b.dataset.key;
+      delete b.dataset.tap;
+      b.dataset[kind] = code;
+      b.innerHTML = label;
+    };
+    const human = role === 'human';
+    this.root.classList.toggle('as-human', human);
+    set('.tc-up', human ? 'tap' : 'key', human ? 'Mouse0' : 'Space', human ? 'SWAT' : '▲<small>UP</small>');
+    set('.tc-down', human ? 'tap' : 'key', human ? 'Mouse2' : 'KeyC', human ? 'CLAP' : '▼<small>DOWN</small>');
+    set('.tc-glide', human ? 'tap' : 'key', 'KeyQ', human ? 'ITCH' : 'GLIDE');
+    set('.tc-boost', 'key', 'ShiftLeft', human ? 'ZOOM' : 'BOOST');
+    set('.tc-land', 'tap', human ? 'KeyE' : 'KeyF', human ? 'LAMP' : 'LAND');
+    set('.tc-bite', human ? 'tap' : 'key', human ? tool?.code ?? 'KeyG' : 'KeyE', human ? tool?.label ?? 'GADGET' : 'BITE');
+    this.el.bite.classList.toggle('show', human);
+    this.el.land.classList.toggle('ready', human);
+    this.el.hint.textContent = human ? 'Walk' : 'Fly';
   }
 
   /** Buttons that only make sense in some states change with the mosquito. */

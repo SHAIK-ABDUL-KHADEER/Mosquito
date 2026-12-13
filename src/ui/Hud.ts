@@ -38,6 +38,34 @@ export interface ScoreRow {
   deaths: number;
   bites: number;
   alive: boolean;
+  bot?: boolean | 1;
+}
+
+/** One of the people on the scoreboard / at dawn. */
+export interface PersonScore {
+  id: string;
+  /** Player name ('' = the house's own AI). */
+  name: string;
+  character: string;
+  kills: number;
+  bitten?: number;
+}
+
+/** What the HUD shows while playing one of the family. */
+export interface HumanFrame {
+  character: string;
+  kills: number;
+  rank: string;
+  night: number;
+  nightLength: number;
+  room: string;
+  /** A mosquito under the crosshair, within reach. */
+  locked: boolean;
+  /** Something is biting me: where ("left forearm"), and is it drinking. */
+  itch: { where: string; drinking: boolean } | null;
+  /** Key hints for what I can do here. */
+  hints: string;
+  events: { text: string; tone: string }[];
 }
 
 export interface NightStats {
@@ -63,7 +91,6 @@ export class Hud {
   private toastTimer = 0;
   private fpsAcc = 0;
   private fpsFrames = 0;
-  private clockSec = 0;
   private playing = false;
 
   constructor(parent: HTMLElement) {
@@ -71,6 +98,14 @@ export class Hud {
     this.root.className = 'hud hidden';
     this.root.innerHTML = `
       <div class="crosshair" data-el="cross"></div>
+      <div class="itch" data-el="itch"><b>SOMETHING'S BITING YOU</b><span data-el="itchWhere"></span></div>
+      <div class="h-panel panel" data-el="hPanel">
+        <div class="label">YOU ARE</div>
+        <div class="h-who" data-el="hWho"></div>
+        <div class="h-kills"><span data-el="hKills">0</span><small>mosquitoes killed</small></div>
+        <div class="sub rank" data-el="hRank"></div>
+      </div>
+      <div class="h-keys panel" data-el="hKeys"></div>
       <svg class="probe-ring" data-el="ring" viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" class="track"/><circle cx="32" cy="32" r="26" class="fill" data-el="ringFill"/></svg>
       <div class="prompt" data-el="prompt"></div>
       <div class="swat" data-el="swat"><b>SWAT!</b><span data-el="swatBy"></span></div>
@@ -196,28 +231,42 @@ export class Hud {
     this.root.classList.toggle('hidden', !this.playing);
   }
 
-  showResults(st: NightStats, onReplay: () => void, board: ScoreRow[] = [], myId = '', nextIn: number | null = null): void {
+  showResults(st: NightStats, onReplay: () => void, board: ScoreRow[] = [], myId = '', nextIn: number | null = null, people: PersonScore[] = [], asHuman = false): void {
     this.hideResults();
     const r = document.createElement('div');
     this.results = r;
     r.className = 'overlay results';
     const row = (label: string, v: string) => `<div class="r-row"><span>${label}</span><b>${v}</b></div>`;
     const place = Math.max(0, board.findIndex((b) => b.id === myId));
-    const medals = medalsFor(st, place, board.length);
+    const medals = asHuman ? [] : medalsFor(st, place, board.length);
+    const fam = [...people].sort((a, b) => b.kills - a.kills || (a.bitten ?? 0) - (b.bitten ?? 0));
+    const me = fam.find((p) => p.id && p.id === myId);
+    const bloodWin = board[0], killWin = fam[0];
+    const who = (n: string, bot?: unknown) => `${escapeHtml(n)}${bot ? ' <em class="bot">BOT</em>' : ''}`;
+    const medal = (i: number) => ['🥇', '🥈', '🥉'][i] ?? String(i + 1);
     r.innerHTML = `
       <div class="inner">
         <div class="dawn">05:00 · DAWN</div>
         <div class="wordmark small">NIGHT OVER</div>
-        <div class="r-score"><span>${st.banked.toFixed(1)}</span><small>µL banked</small></div>
+        ${asHuman && me ? `<div class="r-score r-kills"><span>${me.kills}</span><small>mosquitoes killed as ${escapeHtml(me.character)}</small></div>
+        <div class="r-grid">${row('Place in the family', `${fam.indexOf(me) + 1} of ${fam.length}`)}${row('Times you were bitten', String(me.bitten ?? 0))}</div>`
+        : `<div class="r-score"><span>${st.banked.toFixed(1)}</span><small>µL banked</small></div>
         <div class="r-grid">
           ${row('Blood drunk', st.drunk.toFixed(1) + ' µL')}
           ${row('Bites', String(st.bites))}
           ${row('Times squashed', String(st.deaths))}
           ${row('Closest escape', st.closest < 99 ? st.closest.toFixed(1) + ' cm' : '—')}
           ${row('Favourite victim', st.favourite || '—')}
-        </div>
+        </div>`}
         ${medals.length ? `<div class="r-medals">${medals.map((m) => `<div class="medal"><i>${m.icon}</i><b>${m.name}</b><small>${m.why}</small></div>`).join('')}</div>` : ''}
-        ${board.length > 1 ? `<div class="r-board">${board.map((b, i) => `<div class="r-place${b.id === myId ? ' me' : ''}"><span>${['🥇', '🥈', '🥉'][i] ?? i + 1}</span><span>${escapeHtml(b.name)}</span><b>${b.banked.toFixed(1)} µL</b></div>`).join('')}</div>` : ''}
+        ${bloodWin || killWin ? `<div class="r-winners">
+          ${bloodWin ? (bloodWin.banked > 0 ? `<div class="r-win w-blood"><small>Most blood · mosquito winner</small><b>${who(bloodWin.name, bloodWin.bot)}</b><span>${bloodWin.banked.toFixed(1)} µL</span></div>` : `<div class="r-win w-blood"><small>Most blood · mosquito winner</small><b>Nobody</b><span>No blood banked</span></div>`) : ''}
+          ${killWin ? `<div class="r-win w-kills"><small>Most kills · human winner</small><b>${escapeHtml(killWin.character)}${killWin.name ? ` <em>${escapeHtml(killWin.name)}</em>` : ' <em class="bot">AI</em>'}</b><span>${killWin.kills} kills</span></div>` : ''}
+        </div>` : ''}
+        <div class="r-boards">
+          ${board.length ? `<div class="r-board"><div class="r-bt">Mosquitoes</div>${board.slice(0, 6).map((b, i) => `<div class="r-place${b.id === myId ? ' me' : ''}"><span>${medal(i)}</span><span>${who(b.name, b.bot)}</span><b>${b.banked.toFixed(1)} µL</b></div>`).join('')}${board.length > 6 && place >= 6 ? `<div class="r-place me"><span>${place + 1}</span><span>${who(board[place].name)}</span><b>${board[place].banked.toFixed(1)} µL</b></div>` : ''}</div>` : ''}
+          ${fam.length ? `<div class="r-board"><div class="r-bt">The family</div>${fam.map((p, i) => `<div class="r-place${p.id && p.id === myId ? ' me' : ''}"><span>${medal(i)}</span><span>${escapeHtml(p.character)} <em${p.name ? '' : ' class="bot"'}>${p.name ? escapeHtml(p.name) : 'AI'}</em></span><b class="k">${p.kills} kills</b></div>`).join('')}</div>` : ''}
+        </div>
         ${nextIn !== null ? `<div class="r-next" data-el="next">Back to the lobby in ${nextIn}s</div><div><span class="cta ghost" data-el="again">Leave room</span></div>` : `<div><span class="cta" data-el="again">Fly another night</span></div>`}
       </div>`;
     document.body.appendChild(r);
@@ -231,6 +280,73 @@ export class Hud {
         el.textContent = left > 0 ? `Back to the lobby in ${left}s` : 'Back to the lobby…';
       }, 1000);
     }
+  }
+
+  /** Mosquito HUD or the person's HUD. */
+  setRole(role: 'mosquito' | 'human'): void {
+    this.root.classList.toggle('as-human', role === 'human');
+    this.scoreSig = '';
+  }
+
+  /** The HUD while playing one of the family. */
+  updateHuman(dt: number, f: HumanFrame): void {
+    this.tickClock(dt, f.night, f.nightLength);
+    this.el.roomTag.textContent = this.el.roomTag.textContent || '';
+    this.el.hWho.textContent = f.character;
+    this.el.hKills.textContent = String(f.kills);
+    this.el.hRank.textContent = f.rank;
+    this.el.cross.classList.toggle('locked', f.locked);
+    this.el.cross.classList.remove('can-land', 'perched');
+    this.el.itch.classList.toggle('show', !!f.itch);
+    if (f.itch) {
+      this.el.itch.classList.toggle('drinking', f.itch.drinking);
+      this.el.itchWhere.innerHTML = `On your ${escapeHtml(f.itch.where)} · ${k('Q')} slap it`;
+    }
+    if (this.el.hKeys.dataset.v !== f.hints) {
+      this.el.hKeys.innerHTML = f.hints;
+      this.el.hKeys.dataset.v = f.hints;
+    }
+    this.el.prompt.classList.remove('show');
+    this.el.swat.classList.remove('show');
+    this.el.danger.style.opacity = '0';
+    this.el.threat.classList.remove('show');
+    this.el.nest.classList.remove('show');
+    this.el.ring.classList.remove('show');
+    this.root.style.setProperty('--tox', '0');
+    const ev = f.events.map((e) => `<span class="ev ${e.tone}">${e.text}</span>`).join('');
+    if (this.el.events.dataset.v !== ev) {
+      this.el.events.innerHTML = ev;
+      this.el.events.dataset.v = ev;
+      this.el.feed.style.top = `${Math.round(this.el.clock.closest('.clock')!.getBoundingClientRect().bottom + 10)}px`;
+    }
+    this.ageFeed(dt);
+  }
+
+  private tickClock(dt: number, night: number, length: number): void {
+    this.fpsAcc += dt;
+    this.fpsFrames++;
+    if (this.fpsAcc > 0.5) {
+      this.el.fps.textContent = `${Math.round(this.fpsFrames / this.fpsAcc)} FPS`;
+      this.fpsAcc = 0;
+      this.fpsFrames = 0;
+    }
+    const mins = 23 * 60 + Math.floor((night / length) * 360);
+    this.el.nightBar.style.width = `${Math.min(100, (night / length) * 100).toFixed(2)}%`;
+    this.el.clock.textContent = `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+  }
+
+  private ageFeed(dt: number): void {
+    for (const it of this.feedItems) {
+      it.t -= dt;
+      if (it.t < 1) it.el.style.opacity = String(Math.max(0, it.t));
+    }
+    while (this.feedItems.length && this.feedItems[this.feedItems.length - 1].t <= 0) this.feedItems.pop()!.el.remove();
+  }
+
+  /** Empty the kill feed (leaving a night). */
+  clearFeed(): void {
+    for (const it of this.feedItems) it.el.remove();
+    this.feedItems.length = 0;
   }
 
   setPlaying(playing: boolean): void {
@@ -253,15 +369,24 @@ export class Hud {
   private scores!: HTMLDivElement;
   private scoreSig = '';
   /** Scoreboard rows + my rank in the blood panel. */
-  setScores(rows: ScoreRow[], myId: string): void {
+  setScores(rows: ScoreRow[], myId: string, people: PersonScore[] = []): void {
     const sorted = [...rows].sort((a, b) => b.banked - a.banked);
     const rank = sorted.findIndex((r) => r.id === myId) + 1;
     this.el.rank.textContent = sorted.length > 1 && rank ? `Rank ${rank} of ${sorted.length}` : '';
-    const sig = sorted.map((r) => `${r.id}:${r.banked.toFixed(1)}:${r.carried.toFixed(1)}:${r.deaths}:${r.alive}`).join('|');
+    const fam = [...people].sort((a, b) => b.kills - a.kills);
+    const sig = sorted.map((r) => `${r.id}:${r.banked.toFixed(1)}:${r.carried.toFixed(1)}:${r.deaths}:${r.alive}`).join('|') + fam.map((p) => `${p.id}:${p.kills}`).join('|');
     if (sig === this.scoreSig) return;
     this.scoreSig = sig;
-    this.scores.innerHTML = `<div class="s-head"><span>#</span><span>Mosquito</span><span>Banked</span><span>Carrying</span><span>Bites</span><span>Deaths</span></div>` +
-      sorted.map((r, i) => `<div class="s-row${r.id === myId ? ' me' : ''}${r.alive ? '' : ' dead'}"><span>${i + 1}</span><span>${escapeHtml(r.name)}</span><span>${r.banked.toFixed(1)} µL</span><span>${r.carried.toFixed(1)} µL</span><span>${r.bites}</span><span>${r.deaths}</span></div>`).join('');
+    const tag = (bot: unknown) => (bot ? '<em class="bot">BOT</em>' : '');
+    this.scores.innerHTML = `<div class="s-cols"><div class="s-side">
+      <div class="s-title">Mosquitoes · most blood wins</div>
+      <div class="s-head"><span>#</span><span>Mosquito</span><span>Banked</span><span>Carrying</span><span>Bites</span><span>Deaths</span></div>` +
+      sorted.map((r, i) => `<div class="s-row${r.id === myId ? ' me' : ''}${r.alive ? '' : ' dead'}"><span>${i + 1}</span><span>${escapeHtml(r.name)}${tag(r.bot)}</span><span>${r.banked.toFixed(1)} µL</span><span>${r.carried.toFixed(1)} µL</span><span>${r.bites}</span><span>${r.deaths}</span></div>`).join('') +
+      `</div><div class="s-side fam">
+      <div class="s-title">The family · most kills wins</div>
+      <div class="s-head"><span>#</span><span>Person</span><span>Kills</span></div>` +
+      fam.map((p, i) => `<div class="s-row${p.id && p.id === myId ? ' me' : ''}"><span>${i + 1}</span><span>${escapeHtml(p.character)}<small>${p.name ? escapeHtml(p.name) : 'AI'}</small></span><span>${p.kills}</span></div>`).join('') +
+      '</div></div>';
   }
 
   setSkin(skin: MosquitoSkin): void {
@@ -280,19 +405,8 @@ export class Hud {
     const carried = m.carried;
     const banked = f.banked;
     const room = f.room;
-    // fps
-    this.fpsAcc += dt;
-    this.fpsFrames++;
-    if (this.fpsAcc > 0.5) {
-      this.el.fps.textContent = `${Math.round(this.fpsFrames / this.fpsAcc)} FPS`;
-      this.fpsAcc = 0;
-      this.fpsFrames = 0;
-    }
-    // night clock: the 6-hour night runs in f.nightLength seconds
-    this.clockSec = f.night;
-    const mins = 23 * 60 + Math.floor((this.clockSec / f.nightLength) * 360);
-    this.el.nightBar.style.width = `${Math.min(100, (f.night / f.nightLength) * 100).toFixed(2)}%`;
-    this.el.clock.textContent = `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+    // fps, and the 6-hour night running in f.nightLength seconds
+    this.tickClock(dt, f.night, f.nightLength);
 
     const perched = m.state === 'perched';
     this.el.cross.classList.toggle('can-land', !!m.landTarget && m.state === 'flying');
@@ -368,12 +482,7 @@ export class Hud {
       this.el.nestDist.textContent = f.banking ? 'Banking…' : n.dist < 100 ? `${Math.round(n.dist)} cm` : `${(n.dist / 100).toFixed(1)} m`;
     }
 
-    // feed ageing
-    for (const it of this.feedItems) {
-      it.t -= dt;
-      if (it.t < 1) it.el.style.opacity = String(Math.max(0, it.t));
-    }
-    while (this.feedItems.length && this.feedItems[this.feedItems.length - 1].t <= 0) this.feedItems.pop()!.el.remove();
+    this.ageFeed(dt);
 
     this.el.blood.textContent = carried.toFixed(1);
     this.el.banked.textContent = banked.toFixed(1);

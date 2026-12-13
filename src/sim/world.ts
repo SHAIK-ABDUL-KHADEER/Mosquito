@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { WorldCollider } from '../world/Collision';
 
 /**
  * The house as data: markers placed in Blender (blender/build_house.py) and
@@ -43,6 +44,8 @@ export interface SimWorld {
   isLightOn(prefix: string): boolean;
   illumAt(p: THREE.Vector3): number;
   lightPos(prefix: string): THREE.Vector3 | null;
+  /** House geometry (bot mosquitoes need it to fly around). */
+  collider?: WorldCollider;
   /** Every lamp's on/off state, by full name. */
   lightStates(): Record<string, boolean>;
 }

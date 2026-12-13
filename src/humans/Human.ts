@@ -212,6 +212,16 @@ const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _qi = new THREE.Quaternion();
 
+/** Rotate a bone by `angle` about a world-space axis (through its own head). */
+function turnBone(bone: THREE.Bone | undefined, axis: THREE.Vector3, angle: number) {
+  if (!bone || Math.abs(angle) < 1e-5) return;
+  const parent = bone.parent!;
+  parent.getWorldQuaternion(_qi);
+  _q.setFromAxisAngle(axis, angle);
+  bone.quaternion.premultiply(_qi.clone().premultiply(_q).premultiply(_qi.clone().invert()));
+  bone.updateMatrixWorld(true);
+}
+
 /** Rotate `bone` (in world space) so the direction to `from` points at `to`; blended by weight. */
 function aimBone(bone: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3, weight: number, maxAngle = Math.PI) {
   const p = bone.getWorldPosition(_a);
@@ -296,6 +306,13 @@ export class Human {
   /** Holding the insecticide can. */
   canOut = false;
   private can: THREE.Group | null = null;
+  /** Out of their pose and on their feet (a player walking around the house). */
+  standing = false;
+  /** Walking speed (cm/s): drives the gait while standing. */
+  walkSpeed = 0;
+  private gait = 0;
+  private bob = 0;
+  private readonly spot: { pos: THREE.Vector3; facing: number };
 
   constructor(readonly spec: HumanSpec, spot: { pos: THREE.Vector3; facing: number }) {
     const asset = assets.get(spec.id);
@@ -310,6 +327,7 @@ export class Human {
       if ((o as THREE.Bone).isBone) this.bones[o.name] = o as THREE.Bone;
       if ((o as THREE.SkinnedMesh).isSkinnedMesh) this.meshes.push(o as THREE.SkinnedMesh);
     });
+    this.spot = { pos: spot.pos.clone(), facing: spot.facing };
     this.root.position.set(spot.pos.x, 0, spot.pos.z);
     this.root.rotation.y = spot.facing;
     this.place(spot);
@@ -321,7 +339,7 @@ export class Human {
     // Bones IK touches. The mixer only rewrites a bone when its clip value
     // changes, so these are put back to their last mixed pose before each
     // mix: IK then never accumulates frame over frame.
-    for (const n of ['neck', 'head', 'upperarm_L', 'forearm_L', 'hand_L', 'fingers_L', 'upperarm_R', 'forearm_R', 'hand_R', 'fingers_R']) {
+    for (const n of ['neck', 'head', 'upperarm_L', 'forearm_L', 'hand_L', 'fingers_L', 'upperarm_R', 'forearm_R', 'hand_R', 'fingers_R', 'thigh_L', 'shin_L', 'foot_L', 'thigh_R', 'shin_R', 'foot_R']) {
       if (this.bones[n]) this.ikPose.push([this.bones[n], this.bones[n].quaternion.clone()]);
     }
 
@@ -372,6 +390,32 @@ export class Human {
         break;
       }
     }
+  }
+
+  /**
+   * Get up out of the pose (true) or go back to it at their spot (false).
+   * Standing puts the feet on the floor at root.position.
+   */
+  setStanding(on: boolean) {
+    if (on === this.standing) return;
+    this.standing = on;
+    if (on) {
+      this.inner.position.set(0, 0, 0);
+      this.inner.rotation.set(0, 0, 0);
+    } else {
+      this.inner.position.set(0, 0, 0);
+      this.inner.rotation.set(0, 0, 0);
+      this.root.position.set(this.spot.pos.x, 0, this.spot.pos.z);
+      this.root.rotation.y = this.spot.facing;
+      this.walkSpeed = 0;
+      this.place(this.spot);
+    }
+    this.setClip(this.baseClip(), true);
+  }
+
+  /** First person: hide what would sit in front of the camera (hair, brows, lashes, eyes). */
+  hideHead(hide: boolean) {
+    for (const m of this.meshes) if (/^(Hair|Brow|Lashes|Eyes)$/.test(m.userData.zone)) m.visible = !hide;
   }
 
   private dress() {
@@ -433,10 +477,12 @@ export class Human {
 
   // ------------------------------------------------------------ animation
   baseClip(): string {
+    if (this.standing) return 'Stand_Idle';
     return { sofa: 'Sit_Sofa', desk: 'Sit_Desk', cook: 'Stand_Cook', sleep: 'Lie_Sleep' }[this.spec.pose];
   }
 
   alertClip(): string {
+    if (this.standing) return 'Stand_Alert';
     return { sofa: 'Sit_Alert', desk: 'Sit_Alert', cook: 'Stand_Alert', sleep: 'Lie_Awake' }[this.spec.pose];
   }
 
@@ -458,6 +504,7 @@ export class Human {
     for (const [b, q] of this.ikPose) b.quaternion.copy(q);
     this.mixer.update(dt);
     for (const [b, q] of this.ikPose) q.copy(b.quaternion);
+    if (this.standing) this.applyGait(dt);
     this.root.updateMatrixWorld(true);
     this.applyHead(dt);
     this.applyArm('L');
@@ -497,6 +544,30 @@ export class Human {
     const ws = new THREE.Vector3();
     hand.getWorldScale(ws);
     g.scale.setScalar(1 / ws.x);
+  }
+
+  /** Walking: legs swing and bend, arms swing against them, hips bob. */
+  private applyGait(dt: number) {
+    const k = THREE.MathUtils.clamp(this.walkSpeed / 110, 0, 1.2);
+    this.gait = (this.gait + (this.walkSpeed / 140) * Math.PI * 2 * dt) % (Math.PI * 2);
+    this.bob = THREE.MathUtils.damp(this.bob, k, 8, dt);
+    if (this.bob < 0.01) {
+      this.inner.position.y = 0;
+      return;
+    }
+    const w = this.bob;
+    this.root.updateMatrixWorld(true);
+    const left = _d.set(1, 0, 0).applyQuaternion(this.root.quaternion).normalize(); // the character's left
+    const B = this.bones;
+    for (const [s, ph] of [['L', 0], ['R', Math.PI]] as const) {
+      const a = this.gait + ph;
+      turnBone(B[`thigh_${s}`], left, -Math.sin(a) * 0.42 * w);
+      turnBone(B[`shin_${s}`], left, Math.max(0, Math.sin(a + 1.2)) * 0.7 * w);
+      turnBone(B[`foot_${s}`], left, -Math.max(0, Math.sin(a + 0.4)) * 0.25 * w);
+      // the arm on this side swings with the opposite leg
+      if (this.arms[s].weight < 0.5) turnBone(B[`upperarm_${s}`], left, Math.sin(a) * 0.32 * w * (1 - this.arms[s].weight * 2));
+    }
+    this.inner.position.y = -Math.abs(Math.cos(this.gait)) * 1.6 * w;
   }
 
   private applyHead(_dt: number) {

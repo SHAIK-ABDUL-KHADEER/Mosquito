@@ -11,7 +11,8 @@ npm run dev
 
 Open http://localhost:5173 in Chrome or Edge. One `npm run dev` starts the game, the multiplayer server (Colyseus runs inside the Vite dev server) and the accounts API. Locally, accounts are kept in `data/accounts.json` (not committed).
 
-- **Quick match**: joins any open room (up to 8 mosquitoes) or makes one. The night starts when everyone is ready, or 30 s after a second player arrives.
+- **Play as** (title and lobby): a **mosquito** (most blood banked wins) or one of the **family** (most mosquitoes killed wins): Grandpa, Dad, Mum or Arjun. A night always has **16 mosquitoes and 4 people**: bots fill every empty mosquito slot and the house's own AI plays every person nobody picked, so one player can start a full night alone.
+- **Quick match**: joins any open room or makes one. The night starts when everyone is ready, or 30 s after a second player arrives.
 - **Private room**: shows a 4-letter code in the lobby; friends type it and press **Join**. The host can start the night at any time.
 - **Play solo**: the same night, simulated in your browser (time stops while paused).
 - **Sign in / Create account** (top-right): your name, level and friends on any device. Guests can play too; their XP comes with them when they sign up.
@@ -23,7 +24,7 @@ To play with others on your Wi-Fi, run `npm run dev -- --host` and give them the
 
 Production locally: `npm run build` then `npm start` (one Node process serves the game, the API and the rooms on `$PORT`, default 2567). Set `DATABASE_URL` to use Postgres for accounts.
 
-Headless checks: `npx tsx server/dev/smoke.ts` (the simulation), `npx tsx server/dev/hazards-check.ts` (spray, fumes, fan, power cut, dawn rush) and, with the dev server running, `npx tsx server/dev/lobby-check.ts` (two bots through the lobby into a night).
+Headless checks: `npx tsx server/dev/smoke.ts` (the simulation), `npx tsx server/dev/hazards-check.ts` (spray, fumes, fan, power cut, dawn rush), `npx tsx server/dev/nav-check.ts` (the bots' flight map), `npx tsx server/dev/bots-check.ts 120` (16 bots against the family for 120 s), `npx tsx server/dev/pilot-check.ts` (a player as Dad: stand, walk, swat) and, with the dev server running, `npx tsx server/dev/lobby-check.ts` (two clients through the lobby into a night) and `npx tsx server/dev/roles-check.ts` (a player as Mum, a mosquito player and 15 bots).
 
 ## Controls
 
@@ -42,6 +43,22 @@ Headless checks: `npx tsx server/dev/smoke.ts` (the simulation), `npx tsx server
 | P | Graphics quality (low / high / ultra) |
 | M | Sound on/off |
 | H | Hide help |
+
+Playing one of the family (first person):
+
+| Input | Action |
+|---|---|
+| Mouse | Look |
+| W A S D | Get up and walk |
+| Left click (or F) | Swat (Arjun swings the racket) |
+| Right click (or C) | Clap both hands |
+| Q | Slap whatever is biting you (an alert shows where) |
+| Shift (hold) | Squint: zoom in to spot them |
+| E | Switch the nearest lamp |
+| R | Bug spray (Mum) |
+| G | Coil / ceiling fan (Dad), repellent (Grandpa) |
+
+The crosshair turns red when a mosquito is within reach; swats get a little aim help, as the AI's do.
 
 On phones and tablets (touch screens) the game shows on-screen controls instead: a stick under your left thumb, drag on the right half to look, and buttons for Bite, Land / Take off, Up, Down, Boost (with a stamina ring) and Glide. Tapping Fly goes full-screen; it plays best sideways. Add `?touch=1` to the address to try the touch layout on a computer.
 
@@ -80,8 +97,14 @@ Notes: free web services sleep after 15 minutes without visitors (the first visi
 - [x] More natural shading: skin light scattering, fabric sheen and folds, hair highlights, AgX tone mapping
 - [x] Realistic family built with MPFB (MakeHuman): real faces, skin textures, hair, eyes, brows, lashes and fitted clothes
 - [x] Deploy: production server (`server/main.ts`), Render Blueprint
+- [x] 16 mosquitoes vs 4 people: play as a mosquito or one of the family; mosquito bots (path-finding through the house, landing on bare skin, fleeing swats, banking at the bucket) fill empty slots; two winners at dawn (most blood, most kills)
 
 ## Code map
+
+- `src/sim/NavGrid.ts`: the house's open air on a 20 cm grid, A* paths with shortcuts, for the bots
+- `src/sim/Bots.ts`: mosquito bots (pick a victim, fly there, land on skin, drink, flee, bank) that report like a player's browser does
+- `src/player/HumanPilot.ts`: first-person control of a family member (getting up, walking, looking, aim)
+- `server/assets.ts`: loads the house and family on the server (collision for the bots, skin for landing)
 
 - `src/ui/Menu.ts` / `menu.css`: title, hangar, settings, lobby, "night falls" and pause screens
 - `src/ui/settings.ts`: saved player settings with change listeners

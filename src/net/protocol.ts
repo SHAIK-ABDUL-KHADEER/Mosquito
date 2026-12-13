@@ -2,11 +2,16 @@
 
 export type Phase = 'lobby' | 'countdown' | 'night' | 'dawn';
 
+export type Role = 'mosquito' | 'human';
+
 export interface LobbyPlayer {
   id: string;
   name: string;
   skin: number;
   ready: boolean;
+  role: Role;
+  /** Which person they play (index into FAMILY), -1 for a mosquito. */
+  h: number;
 }
 
 export interface LobbyInfo {
@@ -18,4 +23,6 @@ export interface LobbyInfo {
   /** Seconds until the phase ends (countdown / dawn), else null. */
   endsIn: number | null;
   players: LobbyPlayer[];
+  /** Mosquito slots the computer will fly (16 minus mosquito players). */
+  bots: number;
 }

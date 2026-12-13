@@ -233,3 +233,52 @@
   .h-info { left: 12px; right: 12px; width: auto; top: 64px; }
   .h-facts { display: none; }
 }
+
+/* ---------- play as: mosquito or one of the family ---------- */
+.side-pick { margin: 4px 0 10px; text-align: left; }
+.side-pick .sp-label { font-family: var(--display); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-dim); margin-bottom: 6px; }
+.sp-roles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sp-roles button, .sp-people button { all: unset; cursor: pointer; box-sizing: border-box; padding: 9px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.04); display: flex; flex-direction: column; gap: 2px; transition: border-color 0.15s, background 0.15s; }
+.sp-roles button b, .sp-people button b { font-family: var(--display); font-size: 14px; letter-spacing: 0.04em; }
+.sp-roles button small, .sp-people button small { font-size: 11px; color: var(--ink-dim); }
+.sp-roles button:hover, .sp-people button:hover { border-color: rgba(255,255,255,0.3); }
+.sp-roles button.on { border-color: #ff3350; background: rgba(224, 35, 63, 0.16); }
+.sp-roles button.on:last-child { border-color: #59b8ff; background: rgba(89, 184, 255, 0.14); }
+.sp-people { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.sp-people button i { font-style: normal; font-size: 10.5px; color: #bfe9ff; opacity: 0.85; }
+.sp-people button.on { border-color: #59b8ff; background: rgba(89, 184, 255, 0.14); }
+.sp-people button.taken { opacity: 0.4; cursor: not-allowed; }
+.l-sec { font-family: var(--display); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-dim); margin: 12px 0 6px; text-align: left; }
+.l-people { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.l-person { padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 1px; text-align: left; }
+.l-person b { font-family: var(--display); font-size: 13px; }
+.l-person small { font-size: 11px; color: var(--ink-dim); }
+.l-person u { text-decoration: none; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-dim); }
+.l-person.played { border-color: rgba(89, 184, 255, 0.45); }
+.l-person.played small { color: #bfe9ff; }
+.l-person.me { background: rgba(89, 184, 255, 0.14); }
+.l-person.ready u { color: #9ff0b5; }
+.keys-list .kl-title { grid-column: 1 / -1; font-family: var(--display); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-dim); margin: 10px 0 2px; }
+@media (max-width: 560px) {
+  .l-people { grid-template-columns: repeat(2, 1fr); }
+}
+.keys-list .kl-title { display: block; }
+.sp-people button { padding: 7px 10px; gap: 1px; }
+.sp-people button b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-people button b small { font-family: var(--text); font-weight: 500; font-size: 10.5px; letter-spacing: 0; margin-left: 5px; }
+.sp-roles button { padding: 8px 12px; }
+.role-human .species-chip { opacity: 0; pointer-events: none; }
+@media (max-height: 900px) and (min-height: 521px) {
+  .role-human .m-hero .tagline { display: none; }
+  .role-human .m-hero .wordmark { font-size: min(7vh, 64px); }
+  .role-human .m-card { transform: translate(-50%, -42%); gap: 8px; }
+  .role-human .m-card .field span { display: none; }
+  .role-human .m-card .btn.big small { display: none; }
+  .role-human .side-pick { margin-bottom: 4px; }
+}
+button.l-person { all: unset; box-sizing: border-box; cursor: pointer; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 1px; text-align: left; transition: border-color 0.15s; }
+button.l-person:hover:not([disabled]) { border-color: rgba(89, 184, 255, 0.6); }
+button.l-person[disabled] { cursor: default; }
+button.l-person.played { border-color: rgba(89, 184, 255, 0.45); }
+button.l-person.me { background: rgba(89, 184, 255, 0.14); }
+.l-person i { font-style: normal; font-size: 10px; color: #bfe9ff; opacity: 0.7; line-height: 1.25; }

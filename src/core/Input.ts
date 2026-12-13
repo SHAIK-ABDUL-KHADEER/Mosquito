@@ -30,6 +30,17 @@ export class Input {
       this.mouseDX += e.movementX;
       this.mouseDY += e.movementY;
     });
+    // mouse buttons as keys: Mouse0 (left), Mouse2 (right)
+    document.addEventListener('mousedown', (e) => {
+      if (!this.locked) return;
+      const code = `Mouse${e.button}`;
+      if (!this.keys.has(code)) this.pressed.add(code);
+      this.keys.add(code);
+    });
+    document.addEventListener('mouseup', (e) => this.keys.delete(`Mouse${e.button}`));
+    document.addEventListener('contextmenu', (e) => {
+      if (this.locked) e.preventDefault();
+    });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.target;
       if (!this.locked) this.keys.clear();

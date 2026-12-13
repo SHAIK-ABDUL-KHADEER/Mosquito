@@ -13,6 +13,7 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { WorldCollider } from '../world/Collision';
 import { MosquitoModel, SKINS } from '../player/MosquitoModel';
 import { MosquitoController } from '../player/MosquitoController';
+import { HumanPilot } from '../player/HumanPilot';
 import { ChaseCamera } from '../player/ChaseCamera';
 import { Buzz } from '../audio/Buzz';
 import { Hud, type HudFrame, type NightStats } from '../ui/Hud';
@@ -24,13 +25,13 @@ import { TouchControls } from '../ui/TouchControls';
 import { keyName } from './device';
 import { account } from '../net/Account';
 import { renderSkinThumbs } from '../ui/thumbs';
-import type { LobbyInfo } from '../net/protocol';
-import { Human, SENSITIVITY } from '../humans/Human';
+import type { LobbyInfo, Role } from '../net/protocol';
+import { Human, PART_NAMES, SENSITIVITY } from '../humans/Human';
 import { FAMILY } from '../humans/family';
 import { Splats } from '../fx/Splats';
 import { HazardView } from '../fx/HazardView';
 import { airAt } from '../sim/Hazards';
-import { BLOOD_CAPACITY, NightSim, RESPAWN_TIME, type KillEvent, type PlayerReport, type ResultRow, type V3 } from '../sim/NightSim';
+import { BLOOD_CAPACITY, NightSim, RESPAWN_TIME, type KillEvent, type NightResults, type PlayerReport, type V3 } from '../sim/NightSim';
 import { LocalSession, NetSession, type Session, type SessionHandlers, type HumanView } from '../net/Session';
 import { Remotes } from '../net/Remotes';
 
@@ -120,6 +121,9 @@ export class Game {
   private deathNormal = new THREE.Vector3(0, 1, 0);
   private sfxT = 0;
   private joining = false;
+  /** Playing one of the family (first person). */
+  private pilot: HumanPilot;
+  private sideKey = '';
 
   constructor(container: HTMLElement) {
     // ---------- renderer ----------
@@ -160,6 +164,8 @@ export class Game {
       this.chase.shake = Math.min(1, s / 150);
     };
     this.chase = new ChaseCamera(this.camera, this.world);
+    this.pilot = new HumanPilot(this.world);
+    this.house.collider = this.world;
     this.player.onShaken = (h) => this.hud.feed(`${h.spec.name} shook you off`, 'warn');
 
     // ---------- the family (driven by the session once a night starts) ----------
@@ -197,6 +203,7 @@ export class Game {
         this.input.lock();
       },
       ready: (on) => this.session?.setReady(on),
+      side: (role, h) => this.session?.setRole(role, h),
       start: () => this.session?.startNight(),
       leave: () => this.leaveToTitle(),
     }, SKINS, this.skinIndex);
@@ -225,7 +232,7 @@ export class Game {
 
     window.addEventListener('keydown', (e) => {
       if (!this.playing) return;
-      if (e.code === 'KeyK') {
+      if (e.code === 'KeyK' && this.session?.role !== 'human') {
         let i = this.skinIndex;
         do i = (i + 1) % SKINS.length;
         while (SKINS[i].unlock > account.level && i !== this.skinIndex);
@@ -291,7 +298,9 @@ export class Game {
       this.camera.clearViewOffset();
       this.menu.show('none');
       this.hud.setPlaying(true);
-      if (!this.flown) {
+      if (this.session.role === 'human') {
+        this.hud.toast(this.input.touch ? 'Listen for the whine · SWAT when the ring turns red' : 'Listen for the whine · click to swat when the ring turns red · Q slaps a biter', 4200);
+      } else if (!this.flown) {
         this.flown = true;
         this.hud.toast(this.input.touch ? 'Find the family · land on bare skin · hold BITE' : 'Find the family · land on bare skin · hold E to bite', 3600);
       }
@@ -359,10 +368,12 @@ export class Game {
     const p = this.player;
 
     // people first (brains solo, puppets online), so a mosquito riding on someone uses this frame's pose
+    const asHuman = this.session?.role === 'human' && !!this.pilot.human;
     if (this.session) {
       // solo: the night stops while paused; online it goes on
       const frozen = !this.session.online && !this.playing;
-      this.session.update(frozen ? 0 : dt, p.alive && this.mode === 'night' ? this.report : null);
+      const night = this.mode === 'night';
+      this.session.update(frozen ? 0 : dt, !asHuman && p.alive && night ? this.report : null, asHuman && night ? this.pilot.report() : null);
       p.carried = this.session.me.carried;
     } else for (const h of this.humans) h.update(dt);
     this.splats.update(dt);
@@ -370,9 +381,15 @@ export class Game {
     this.hazards.update(dt, env?.hazards ?? [], this.camera);
     p.slow = env ? airAt(env.hazards, p.pos, p.wind) : 1;
     if (!env) p.wind.set(0, 0, 0);
-    if (this.session?.online) this.remotes.update(dt, this.session.remotes, this.camera);
+    this.remotes.tagsHidden = !this.playing || this.nightOver;
+    if (this.session) this.remotes.update(dt, this.session.remotes, this.camera);
 
-    if (this.playing && !p.alive) {
+    if (asHuman && this.screen !== 'hangar') {
+      // first person as one of the family
+      this.pilot.update(this.playing ? dt : 0, this.input, this.camera);
+      if (this.playing) this.humanOrders();
+      if (!this.playing && this.camera.view) this.camera.clearViewOffset();
+    } else if (this.playing && !p.alive) {
       this.updateDeath(dt);
     } else if (this.playing) {
       p.update(dt, this.input, this.camera);
@@ -406,7 +423,7 @@ export class Game {
 
     // landing marker
     const t = p.landTarget;
-    this.marker.visible = this.playing && !!t;
+    this.marker.visible = this.playing && !!t && !asHuman;
     if (t) {
       this.marker.position.copy(t.point).addScaledVector(t.normal, 0.03);
       this.marker.lookAt(t.point.clone().add(t.normal));
@@ -416,20 +433,21 @@ export class Game {
     this.report = this.session ? this.makeReport() : null;
 
     // audio
-    this.buzz.update(this.playing && p.alive ? p.flap : 0, p.speed, p.boosting);
+    this.buzz.update(this.playing && p.alive && !asHuman ? p.flap : 0, p.speed, p.boosting);
     const cq = this.camera.quaternion;
     this.buzz.listener(this.camera.position, new THREE.Vector3(0, 0, -1).applyQuaternion(cq), new THREE.Vector3(0, 1, 0).applyQuaternion(cq));
 
     // depth of field focuses on the mosquito
-    const focus = this.camera.position.distanceTo(p.pos);
+    const focus = asHuman ? this.world.raycast(this.camera.position, this.pilot.dir, 800)?.distance ?? 400 : this.camera.position.distanceTo(p.pos);
     (this.bokeh.uniforms as Record<string, THREE.IUniform>).focus.value = focus;
     this.lens.uniforms.time.value = this.time;
     this.house.update(dt);
     this.adaptExposure(dt);
 
     if (this.playing && this.session) {
-      this.hud.update(dt, p, this.hudFrame());
-      this.hud.setScores(this.session.table, this.session.myId);
+      if (asHuman) this.hud.updateHuman(dt, this.humanFrame());
+      else this.hud.update(dt, p, this.hudFrame());
+      this.hud.setScores(this.session.table, this.session.myId, this.session.people);
       this.mapT -= dt;
       if (settings.minimap && this.mapT <= 0) {
         this.mapT = 1 / 15;
@@ -457,11 +475,14 @@ export class Game {
     const handlers = this.sessionHandlers();
     try {
       if (c.mode === 'solo') {
-        this.session = new LocalSession(this.house, this.humans, handlers, name, this.skinIndex);
+        this.menu.status('Waking the house…');
+        await nextFrame();
+        this.session = new LocalSession(this.house, this.humans, handlers, name, this.skinIndex, c.role, c.human);
       } else {
         this.menu.status(c.mode === 'join' ? `Joining room ${c.code}…` : c.mode === 'create' ? 'Making your room…' : 'Finding a night…');
-        this.session = await NetSession.connect({ mode: c.mode, code: c.code, name, skin: this.skinIndex, token: account.authToken }, this.humans, handlers);
+        this.session = await NetSession.connect({ mode: c.mode, code: c.code, name, skin: this.skinIndex, token: account.authToken, role: c.role, human: c.human }, this.humans, handlers);
       }
+      this.applySide();
       this.menu.status('');
       this.hud.setRoom(this.session.online ? this.session.code : '');
       const lobby = this.session.lobby;
@@ -481,11 +502,87 @@ export class Game {
     if (!/^[A-Z]{4}$/.test(code)) return;
     if (this.session?.online && this.session.code === code) return;
     if (this.session) this.leaveToTitle();
-    void this.startNight({ mode: 'join', code, name: account.name || localStorage.getItem('mosquito.name') || '' });
+    void this.startNight({ mode: 'join', code, name: account.name || localStorage.getItem('mosquito.name') || '', role: this.menu.role, human: this.menu.human });
+  }
+
+  /** Mosquito or person: set up the body, camera and HUD for my side. */
+  private applySide(force = false): void {
+    const s = this.session;
+    const role: Role = s?.role ?? 'mosquito';
+    const h = s?.myHuman ?? -1;
+    const key = `${role}:${h}`;
+    if (key === this.sideKey && !force) return;
+    this.sideKey = key;
+    this.pilot.detach();
+    if (role === 'human' && this.humans[h]) {
+      this.pilot.attach(this.humans[h]);
+      this.model.visible = false;
+    } else this.model.visible = this.player.alive;
+    this.hud.setRole(role === 'human' && this.humans[h] ? 'human' : 'mosquito');
+    const tools = this.humans[h]?.spec.tools ?? [];
+    this.touch?.setRole(role, tools.includes('spray') ? { code: 'KeyR', label: 'SPRAY' } : tools.length ? { code: 'KeyG', label: 'GADGET' } : { code: 'KeyQ', label: 'ITCH' });
+    this.remotes.showTags = settings.nameTags && role !== 'human';
+  }
+
+  /** My person's orders from the keys and mouse. */
+  private humanOrders(): void {
+    const s = this.session!;
+    const i = this.input;
+    const d = this.pilot.aim();
+    if (i.hit('Mouse0') || i.hit('KeyF')) s.command({ k: 'swat', d });
+    if (i.hit('Mouse2') || i.hit('KeyC')) s.command({ k: 'clap', d });
+    if (i.hit('KeyQ')) s.command({ k: 'itch', d });
+    if (i.hit('KeyE')) s.command({ k: 'lamp', d });
+    if (i.hit('KeyR')) s.command({ k: 'spray', d });
+    if (i.hit('KeyG')) s.command({ k: 'device', d });
+  }
+
+  /** What the HUD shows while playing a person. */
+  private humanFrame() {
+    const s = this.session!;
+    const H = this.humans[s.myHuman];
+    const eye = this.pilot.eye, dir = this.pilot.dir;
+    // the same aim assist the night uses: a mosquito near the line of sight, in reach
+    let locked = false;
+    let itch: { where: string; drinking: boolean } | null = null;
+    for (const t of s.remotes.values()) {
+      const r = t.buf.at(-1)?.r;
+      if (!r || !t.info.alive || t.info.shield) continue;
+      if (r.at && r.at.h === s.myHuman && r.st === 2) {
+        const part = PART_NAMES[r.at.b.replace(/_[LR]$/, '')] ?? 'skin';
+        const side = r.at.b.endsWith('_L') ? 'left ' : r.at.b.endsWith('_R') ? 'right ' : '';
+        if (!itch || r.feed === 2) itch = { where: `${['face', 'neck', 'chest', 'belly'].includes(part) ? '' : side}${part}`, drinking: r.feed === 2 };
+      }
+      const v = new THREE.Vector3(...r.p).sub(eye);
+      const along = v.dot(dir);
+      if (along < 8 || along > H.reach + 12) continue;
+      if (v.addScaledVector(dir, -along).length() < Math.max(5, along * 0.16)) locked = true;
+    }
+    const fam = [...s.people].sort((a, b) => b.kills - a.kills);
+    const mine = s.people[s.myHuman];
+    const place = fam.findIndex((x) => x.h === s.myHuman) + 1;
+    const tools = H.spec.tools ?? [];
+    const row = (keys: string, what: string, on = true) => `<span class="${on ? '' : 'off'}">${keys}</span><span class="${on ? '' : 'off'}">${what}</span>`;
+    const hints = [
+      row(this.input.touch ? 'SWAT' : '<span class="key">Click</span>', H.spec.weapon === 'racket' ? 'Swing the racket' : 'Swat'),
+      row(this.input.touch ? 'CLAP' : '<span class="key">Right</span>', 'Clap'),
+      row(key('Q'), 'Slap a biter', !!itch),
+      row(key('Shift'), 'Squint'),
+      row(key('E'), 'Lamp'),
+      tools.includes('spray') ? row(key('R'), 'Bug spray') : '',
+      tools.some((t) => t !== 'spray') ? row(key('G'), tools.filter((t) => t !== 'spray').map((t) => ({ coil: 'Light the coil', fan: 'Ceiling fan', repellent: 'Repellent' })[t] ?? t).join(' / ')) : '',
+      H.standing ? '' : row(`${key('W')}${key('A')}${key('S')}${key('D')}`, 'Get up'),
+    ].join('');
+    const env = this.eventChips();
+    return {
+      character: H.spec.name, kills: mine?.kills ?? 0, rank: fam.length > 1 ? `#${place} of ${fam.length} in the family` : '',
+      night: s.night, nightLength: s.length, room: this.house.roomAt(this.pilot.pos), locked, itch, hints, events: env,
+    };
   }
 
   /** A night is running: show "click to fly". */
   private enterNight(): void {
+    this.applySide(true);
     this.mode = 'night';
     this.nightOver = false;
     this.hud.hideResults();
@@ -498,6 +595,7 @@ export class Game {
     const s = this.session;
     if (!s) return;
     this.menu.setLobby(info, s.myId, s.code);
+    this.applySide();
     const waiting = info.phase === 'lobby' || info.phase === 'countdown';
     if (waiting && this.mode !== 'lobby') {
       this.mode = 'lobby';
@@ -529,12 +627,19 @@ export class Game {
     this.remotes.clear();
     this.hud.hideResults();
     this.hud.hideDeath();
+    this.hud.clearFeed();
     this.hud.setPlaying(false);
     for (const [n, on] of Object.entries(this.initialLights)) this.house.setLight(n, on);
+    this.pilot.detach();
+    this.sideKey = '';
+    this.hud.setRole('mosquito');
+    this.touch?.setRole('mosquito');
+    this.remotes.showTags = settings.nameTags;
     for (const h of this.humans) {
       h.arms.L.weight = h.arms.R.weight = 0;
       h.look.weight = 0;
       h.racketOut = false;
+      h.setStanding(false);
     }
     const p = this.player;
     p.alive = true;
@@ -557,7 +662,7 @@ export class Game {
       kill: (e) => this.onKill(e),
       respawn: (pos, yaw, life) => this.onRespawn(pos, yaw, life),
       light: (n, on) => this.house.setLight(n, on),
-      results: (rows, nextIn) => this.onResults(rows, nextIn),
+      results: (res, nextIn) => this.onResults(res, nextIn),
       lobby: (info) => this.onLobby(info),
       xp: (m) => {
         account.setFromServer(m.user);
@@ -604,6 +709,11 @@ export class Game {
   private onKill(e: KillEvent): void {
     const by = this.humans[e.by];
     const me = this.session && e.victim === this.session.myId;
+    const byName = e.byPlayer ? `${e.byPlayer} (${by?.spec.name ?? '?'})` : by?.spec.name ?? 'Someone';
+    if (this.session && e.byId === this.session.myId) {
+      this.hud.toast(`Got ${e.victimName}!`, 1100);
+      this.buzz.sfx('death', 0.5);
+    }
     const verb = { racket: 'zapped', clap: 'clapped', hand: 'slapped', spray: 'sprayed', fumes: 'gassed' }[e.weapon];
     // the mark: on the person, the surface, or the palm that did it
     const sp = e.splat;
@@ -627,7 +737,7 @@ export class Game {
 
     const lostTxt = e.lost > 0.05 ? ` · lost ${e.lost.toFixed(1)} µL` : '';
     if (!me) {
-      this.hud.feed(`${by?.spec.name ?? 'Someone'} ${verb} ${e.victimName}${lostTxt}`, 'kill');
+      this.hud.feed(`${byName} ${verb} ${e.victimName}${lostTxt}`, 'kill');
       this.buzz.sfx('death', 0.4 / (1 + new THREE.Vector3(...e.at).distanceTo(this.camera.position) / 140));
       return;
     }
@@ -639,8 +749,8 @@ export class Game {
     p.vel.set(0, 0, 0);
     this.model.visible = false;
     this.deathT = RESPAWN_TIME;
-    this.hud.feed(`${by?.spec.name ?? 'Someone'} ${verb} you${lostTxt}`, 'kill');
-    this.hud.showDeath({ racket: 'ZAPPED', spray: 'SPRAYED', fumes: 'CHOKED', hand: 'SQUASHED', clap: 'SQUASHED' }[e.weapon], `${by?.spec.name ?? 'Someone'} ${verb} you${e.lost > 0.05 ? ` · ${e.lost.toFixed(1)} µL lost` : ''}`, RESPAWN_TIME);
+    this.hud.feed(`${byName} ${verb} you${lostTxt}`, 'kill');
+    this.hud.showDeath({ racket: 'ZAPPED', spray: 'SPRAYED', fumes: 'CHOKED', hand: 'SQUASHED', clap: 'SQUASHED' }[e.weapon], `${byName} ${verb} you${e.lost > 0.05 ? ` · ${e.lost.toFixed(1)} µL lost` : ''}`, RESPAWN_TIME);
     this.buzz.sfx('death', 1);
   }
 
@@ -680,13 +790,17 @@ export class Game {
     return !!this.nestNear() && this.player.carried > 0;
   }
 
-  private onResults(rows: ResultRow[], nextIn: number | null): void {
+  private onResults(res: NightResults, nextIn: number | null): void {
     if (!this.session) return;
     this.nightOver = true;
+    const rows = res.mosquitoes;
+    const asHuman = this.session.role === 'human';
+    const people = res.humans.map((h) => ({ id: h.id, name: h.name, character: h.character, kills: h.kills, bitten: h.bitten }));
+    const myPerson = res.humans.find((h) => h.id && h.id === this.session!.myId);
     const mine = rows.find((r) => r.id === this.session!.myId);
     const st: NightStats = mine ?? { banked: 0, drunk: 0, bites: 0, deaths: 0, closest: 99, favourite: '' };
     this.releaseMouse();
-    const board = rows.map((r) => ({ id: r.id, name: r.name, banked: r.banked, carried: 0, deaths: r.deaths, bites: r.bites, alive: true }));
+    const board = rows.map((r) => ({ id: r.id, name: r.name, banked: r.banked, carried: 0, deaths: r.deaths, bites: r.bites, alive: true, bot: r.bot }));
     const replay = () => {
       const s = this.session;
       if (s instanceof LocalSession) {
@@ -694,13 +808,15 @@ export class Game {
         this.enterNight();
       } else this.leaveToTitle();
     };
-    this.hud.showResults(st, replay, board, this.session.myId, nextIn);
+    this.hud.showResults(st, replay, board, this.session.myId, nextIn, people, asHuman);
     // experience: solo is claimed here; online the server awards it (guests keep theirs locally)
+    const kills = myPerson?.kills ?? 0;
+    const score = asHuman ? { banked: kills * 0.6, bites: kills * 2 } : { banked: st.banked, bites: st.bites };
     if (!this.session.online) {
-      void account.soloNight(st.banked, st.bites).then((xp) => xp > 0 && this.hud.toast(`+${xp} XP`, 3000));
+      void account.soloNight(score.banked, score.bites).then((xp) => xp > 0 && this.hud.toast(`+${xp} XP`, 3000));
     } else if (!account.signedIn) {
-      const won = rows.length > 1 && rows[0]?.id === this.session.myId && st.banked > 0;
-      const xp = account.guestOnlineNight(st.banked, st.bites, won);
+      const won = asHuman ? kills > 0 && res.humans[0]?.id === this.session.myId : rows.length > 1 && rows[0]?.id === this.session.myId && st.banked > 0;
+      const xp = account.guestOnlineNight(score.banked, score.bites, won);
       if (xp > 0) this.hud.toast(`+${xp} XP · sign in to keep it everywhere`, 3500);
     }
   }
@@ -817,7 +933,9 @@ export class Game {
     const s = this.session!;
     const p = this.player;
     const others: { x: number; z: number }[] = [];
-    if (s.online) {
+    const asHuman = s.role === 'human' && !!this.pilot.human;
+    // a person can't see mosquitoes through walls: only other mosquitoes get them on the map
+    if (!asHuman) {
       for (const t of s.remotes.values()) {
         const r = t.buf.at(-1)?.r;
         if (r && t.info.alive) others.push({ x: r.p[0], z: r.p[2] });
@@ -825,14 +943,14 @@ export class Game {
     }
     const n = this.house.nests[0];
     this.minimap.draw({
-      me: { x: p.pos.x, z: p.pos.z, yaw: p.yaw, alive: p.alive },
+      me: asHuman ? { x: this.pilot.pos.x, z: this.pilot.pos.z, yaw: this.pilot.yaw + Math.PI, alive: true } : { x: p.pos.x, z: p.pos.z, yaw: p.yaw, alive: p.alive },
       others,
       humans: s.views.map((v) => {
         const hp = v.human.headPos();
         return { x: hp.x, z: hp.z, awareness: v.awareness, name: v.name };
       }),
       nest: n ? { x: n.pos.x, z: n.pos.z } : null,
-      room: this.house.roomAt(p.pos),
+      room: this.house.roomAt(asHuman ? this.pilot.pos : p.pos),
     });
   }
 

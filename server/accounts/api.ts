@@ -237,15 +237,13 @@ export function mountAccounts(app: Application) {
 }
 
 /** Online nights: the server already knows the scores, so it awards XP itself. */
-export async function awardNight(rows: { userId?: string; banked: number; bites: number }[]): Promise<Map<string, { xp: number; user: Profile }>> {
+export async function awardNight(rows: { userId?: string; banked: number; bites: number; won: boolean }[]): Promise<Map<string, { xp: number; user: Profile }>> {
   const out = new Map<string, { xp: number; user: Profile }>();
   const store = await getStore();
-  const top = Math.max(0, ...rows.map((r) => r.banked));
   for (const r of rows) {
     if (!r.userId) continue;
-    const won = rows.length > 1 && r.banked > 0 && r.banked === top;
-    const xp = nightXp(r, won, false);
-    await store.addStats(r.userId, { xp, nights: 1, wins: won ? 1 : 0, best: r.banked });
+    const xp = nightXp(r, r.won, false);
+    await store.addStats(r.userId, { xp, nights: 1, wins: r.won ? 1 : 0, best: r.banked });
     const u = await store.user(r.userId);
     if (u) out.set(r.userId, { xp, user: profile(u) });
   }

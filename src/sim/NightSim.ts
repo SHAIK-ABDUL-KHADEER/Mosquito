@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { Human, type HumanSpec, type Side } from '../humans/Human';
 import { HumanBrain, type BrainHost, type HumanNet, type MosquitoSense } from '../humans/HumanBrain';
 import type { SimWorld } from './world';
+import { MosquitoBot, botName, type BotHost } from './Bots';
+import { NavGrid } from './NavGrid';
+import type { WorldCollider } from '../world/Collision';
 import { airAt, fanNoiseAt, hazardToNet, toxicityAt, type Hazard, type HazardKind, type HazardNet } from './Hazards';
 
 /**
@@ -10,8 +13,15 @@ import { airAt, fanNoiseAt, hazardToNet, toxicityAt, type Hazard, type HazardKin
  * for online play and in the browser for solo play, so both play the same.
  *
  * Mosquito movement is reported by each player's client (it owns its own
- * flight physics); everything that scores is decided here.
+ * flight physics); everything that scores is decided here. Empty mosquito
+ * slots are flown by bots (Bots.ts); a person nobody plays is run by their
+ * own brain (HumanBrain), one a player plays follows that player's orders.
  */
+
+/** A full night: this many mosquitoes (players topped up with bots) and the 4 people. */
+export const MOSQUITOES = 16;
+
+export type Role = 'mosquito' | 'human';
 
 export const NIGHT_LENGTH = 360;
 export const RESPAWN_TIME = 3;
@@ -53,6 +63,25 @@ export interface PlayerReport {
   at?: { h: number; b: string; l: V3; n: V3; f: V3; z: string };
 }
 
+/** A client's report of the person they play (~20 per second). */
+export interface HumanReport {
+  /** Feet on the floor (root). */
+  p: V3;
+  yaw: number;
+  /** Up out of their pose. */
+  stand: 0 | 1;
+  /** Walking speed (cm/s). */
+  walk: number;
+  /** Where they're looking (world). */
+  look: V3;
+}
+
+/** A player-person's order: aim from the eyes along d. */
+export interface HumanCommand {
+  k: 'swat' | 'clap' | 'spray' | 'lamp' | 'device' | 'itch';
+  d: V3;
+}
+
 export interface PlayerStats {
   banked: number;
   drunk: number;
@@ -83,6 +112,15 @@ export interface SimPlayer extends PlayerStats {
   tox: number;
   /** This bank run started with a completely full belly (earns a bonus). */
   fullLoad: boolean;
+  /** Flown by the computer. */
+  bot: MosquitoBot | null;
+}
+
+/** Someone playing one of the people. */
+export interface Pilot {
+  id: string;
+  name: string;
+  r: HumanReport | null;
 }
 
 export type Splat =
@@ -94,6 +132,9 @@ export interface KillEvent {
   victim: string;
   victimName: string;
   by: number;
+  /** The player playing that person, if any. */
+  byPlayer?: string;
+  byId?: string;
   weapon: 'hand' | 'clap' | 'racket' | 'spray' | 'fumes';
   lost: number;
   splat: Splat | null;
@@ -104,6 +145,24 @@ export interface ResultRow extends PlayerStats {
   id: string;
   name: string;
   skin: number;
+  bot?: boolean;
+}
+
+/** One of the people at dawn: who played them and how many they killed. */
+export interface HumanRow {
+  h: number;
+  character: string;
+  /** Player session id, or '' for the house's own AI. */
+  id: string;
+  name: string;
+  kills: number;
+  /** Times they were bitten. */
+  bitten: number;
+}
+
+export interface NightResults {
+  mosquitoes: ResultRow[];
+  humans: HumanRow[];
 }
 
 export interface SimEvents {
@@ -113,7 +172,7 @@ export interface SimEvents {
   kill(e: KillEvent): void;
   respawn(id: string, pos: V3, yaw: number, life: number): void;
   light(name: string, on: boolean): void;
-  nightEnd(results: ResultRow[]): void;
+  nightEnd(results: NightResults): void;
 }
 
 /** Shared night state for every client: hazards and events. */
@@ -139,6 +198,7 @@ export interface PlayerNet {
   banked: number;
   deaths: number;
   bites: number;
+  bot?: 1;
   r: PlayerReport | null;
 }
 
@@ -170,6 +230,13 @@ export class NightSim {
   private rushOn = false;
   private announced = false;
   private wasAsleep: boolean[] = [];
+  /** Who plays each person (null: their own brain). */
+  pilots: (Pilot | null)[] = [];
+  kills: number[] = [];
+  bitten: number[] = [];
+  readonly nav: NavGrid | null;
+  private botHost: BotHost | null = null;
+  private botSeq = 0;
 
   constructor(
     readonly world: SimWorld,
@@ -193,6 +260,8 @@ export class NightSim {
       device: (by, name, at) => this.deviceOn(by, name, at),
     };
     this.brains = humans.map((h) => new HumanBrain(h, this.host));
+    this.pilots = humans.map(() => null);
+    this.nav = world.collider ? navFor(world.collider, world) : null;
     this.planNight();
   }
 
@@ -207,6 +276,8 @@ export class NightSim {
     this.used.clear();
     this.hazards = [];
     this.wasAsleep = this.brains.map((b) => b.asleep);
+    this.kills = this.humans.map(() => 0);
+    this.bitten = this.humans.map(() => 0);
   }
 
   private addHazard(kind: HazardKind, pos: THREE.Vector3, by: number, life: number, vel = new THREE.Vector3()) {
@@ -235,6 +306,7 @@ export class NightSim {
   /** People reach for their devices as the night gets worse. */
   private household() {
     this.brains.forEach((b, i) => {
+      if (b.pilot) return;
       const H = b.human;
       const tools = H.spec.tools ?? [];
       const busy = !!b.action;
@@ -304,7 +376,7 @@ export class NightSim {
     const p: SimPlayer = {
       id, name, skin, r: null, life: 0, rejects: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), alive: true, respawnIn: 0, shield: SPAWN_SHIELD,
       carried: 0, feedT: 0, sucking: false, bankRun: 0, victims: {}, tox: 0, fullLoad: false,
-      banked: 0, drunk: 0, bites: 0, deaths: 0, closest: 99, favourite: '',
+      banked: 0, drunk: 0, bites: 0, deaths: 0, closest: 99, favourite: '', bot: null,
     };
     this.players.set(id, p);
     this.spawn(p, null);
@@ -313,6 +385,160 @@ export class NightSim {
 
   removePlayer(id: string) {
     this.players.delete(id);
+    this.dropPilot(id);
+  }
+
+  // ------------------------------------------------------------ bots
+  /** Top the mosquitoes up to `total` with bots (or send bots home to make room). */
+  fillBots(total = MOSQUITOES) {
+    if (!this.nav) return;
+    const real = [...this.players.values()].filter((p) => !p.bot).length;
+    let bots = [...this.players.values()].filter((p) => p.bot);
+    while (real + bots.length > total && bots.length) this.players.delete(bots.pop()!.id);
+    bots = [...this.players.values()].filter((p) => p.bot);
+    for (let n = real + bots.length; n < total; n++) {
+      const p = this.addPlayer(`bot-${++this.botSeq}`, botName(), Math.floor(Math.random() * 14));
+      p.bot = new MosquitoBot();
+    }
+  }
+
+  get botCount(): number {
+    let n = 0;
+    for (const p of this.players.values()) if (p.bot) n++;
+    return n;
+  }
+
+  // ------------------------------------------------------------ people played by players
+  /** `id` plays person h (null: give them back to their own brain). */
+  setPilot(h: number, id: string | null, name = '') {
+    if (h < 0 || h >= this.humans.length) return;
+    if (id) this.dropPilot(id);
+    this.pilots[h] = id ? { id, name, r: null } : null;
+    this.brains[h].pilot = id ? { id, name } : null;
+    if (!id) {
+      this.humans[h].setStanding(false);
+      this.brains[h].action = null;
+    }
+  }
+
+  dropPilot(id: string) {
+    const i = this.pilots.findIndex((p) => p?.id === id);
+    if (i >= 0) this.setPilot(i, null);
+  }
+
+  pilotOf(id: string): number {
+    return this.pilots.findIndex((p) => p?.id === id);
+  }
+
+  reportHuman(id: string, r: HumanReport) {
+    const h = this.pilotOf(id);
+    if (h < 0) return;
+    const pl = this.pilots[h]!;
+    const next = new THREE.Vector3(...r.p);
+    const H = this.humans[h];
+    // walking speed, inside the house (standing up may step a metre or two off the bed)
+    if (pl.r && H.standing && next.distanceTo(H.root.position) > 300) return;
+    if (!this.world.bounds.containsPoint(next.clone().setY(Math.max(this.world.bounds.min.y + 1, Math.min(next.y, 100))))) return;
+    pl.r = r;
+  }
+
+  /** A player-person's order: swat, clap, spray, switch a lamp, use their gadget, slap the itch. */
+  command(id: string, c: HumanCommand): boolean {
+    const h = this.pilotOf(id);
+    if (h < 0 || this.over) return false;
+    const H = this.humans[h];
+    const brain = this.brains[h];
+    const eye = H.headPos(new THREE.Vector3());
+    const dir = new THREE.Vector3(...c.d);
+    if (dir.lengthSq() < 1e-6) return false;
+    dir.normalize();
+    if (c.k === 'swat' || c.k === 'clap') {
+      const kind = c.k === 'clap' ? 'clap' : H.spec.weapon === 'racket' ? 'swing' : 'slap';
+      const reach = kind === 'clap' ? 62 : H.reach;
+      // aim assist: the mosquito nearest the line of sight, within reach
+      let best: SimPlayer | null = null, bestOff = Infinity;
+      for (const p of this.players.values()) {
+        if (!p.alive || p.shield > 0 || !p.r) continue;
+        const v = p.pos.clone().sub(eye);
+        const along = v.dot(dir);
+        if (along < 8 || along > reach + 12) continue;
+        const off = v.addScaledVector(dir, -along).length();
+        if (off < Math.max(5, along * 0.16) && off < bestOff) { best = p; bestOff = off; }
+      }
+      let target: THREE.Vector3;
+      let bone: THREE.Bone | undefined;
+      if (best) {
+        target = best.pos.clone().addScaledVector(best.vel, 0.08);
+        if (best.r?.at && best.r.at.h === h) bone = H.bones[best.r.at.b];
+      } else {
+        const wall = this.world.collider?.raycast(eye, dir, reach);
+        target = eye.clone().addScaledVector(dir, Math.max(20, Math.min(wall ? wall.distance - 3 : reach, reach) * 0.9));
+      }
+      return brain.command(kind, target, best?.id ?? '', { bone });
+    }
+    if (c.k === 'itch') {
+      // slap whatever is sitting on me (the one drinking first)
+      const on = [...this.players.values()].filter((p) => p.alive && p.r?.at?.h === h).sort((a, b) => (b.r!.feed - a.r!.feed));
+      const p = on[0];
+      if (!p) return false;
+      const bone = H.bones[p.r!.at!.b];
+      return brain.command('slap', p.pos.clone(), p.id, { bone });
+    }
+    if (c.k === 'spray') return brain.command('spray', eye.clone().addScaledVector(dir, 150));
+    if (c.k === 'lamp') {
+      let best = '', bd = 230;
+      for (const name of Object.keys(this.world.lightStates())) {
+        const lp = this.world.lightPos(name);
+        const d = lp ? lp.distanceTo(eye) : Infinity;
+        if (d < bd) { bd = d; best = name; }
+      }
+      if (!best) return false;
+      const lp = this.world.lightPos(best)!;
+      return brain.command('lamp', lp, '', { lamp: best, on: !this.world.isLightOn(best) });
+    }
+    if (c.k === 'device') {
+      const tool = (H.spec.tools ?? []).find((t) => t !== 'spray' && !this.used.has(t));
+      if (!tool) return false;
+      let at: THREE.Vector3 | null = null;
+      if (tool === 'fan') {
+        const fan = [...this.world.fanCenters].sort((a, b) => a.distanceTo(eye) - b.distanceTo(eye))[0];
+        if (fan && fan.distanceTo(eye) < 500) at = fan.clone();
+      } else if (tool === 'coil') {
+        const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(H.root.quaternion);
+        at = H.root.position.clone().addScaledVector(fwd, 60);
+        at.y = H.root.position.y + 1;
+      } else {
+        at = eye.clone().addScaledVector(dir, 40);
+        at.y = Math.max(25, at.y - 60);
+      }
+      return !!at && brain.command('device', at, '', { device: tool });
+    }
+    return false;
+  }
+
+  /** Tools a person still has to use tonight (for a player's HUD). */
+  toolsLeft(h: number): string[] {
+    return (this.humans[h]?.spec.tools ?? []).filter((t) => t === 'spray' || !this.used.has(t));
+  }
+
+  /** Move the people players play to where their clients say. */
+  private applyPilots() {
+    this.pilots.forEach((pl, h) => {
+      if (!pl?.r) return;
+      const H = this.humans[h];
+      const r = pl.r;
+      H.setStanding(!!r.stand);
+      if (H.standing) {
+        H.root.position.set(...r.p);
+        H.root.rotation.y = r.yaw;
+      }
+      H.walkSpeed = H.standing ? Math.min(400, Math.max(0, r.walk)) : 0;
+      this.brains[h].pilotLook.set(...r.look);
+      // an aim-assisted swat follows its mosquito through the windup
+      const a = this.brains[h].action;
+      const v = a?.victim ? this.players.get(a.victim) : undefined;
+      if (v?.alive) this.brains[h].track(v.id, v.pos);
+    });
   }
 
   report(id: string, r: PlayerReport) {
@@ -380,6 +606,18 @@ export class NightSim {
     }
     this.hazards = this.hazards.filter((h) => h.age < h.life);
     for (const b of this.brains) b.fanNoise = fanNoiseAt(this.hazards, b.human.headPos());
+    this.applyPilots();
+    if (this.nav && this.world.collider && !this.over) {
+      const H = (this.botHost ??= {
+        humans: this.humans, brains: this.brains, nav: this.nav, collider: this.world.collider, nests: this.world.nests,
+        sweet: 0, hazards: [], left: 0, capacity: BLOOD_CAPACITY, probeTime: PROBE_TIME,
+      });
+      H.brains = this.brains;
+      H.sweet = this.sweet;
+      H.hazards = this.hazards;
+      H.left = this.length - this.night;
+      for (const p of this.players.values()) if (p.bot && p.alive) p.r = p.bot.think(p, dt, H);
+    }
     const senses: MosquitoSense[] = [];
     for (const p of this.players.values()) {
       if (!p.alive || p.shield > 0 || !p.r) continue;
@@ -424,6 +662,7 @@ export class NightSim {
         if (!p.sucking) {
           p.sucking = true;
           p.bites++;
+          this.bitten[r.at!.h] = (this.bitten[r.at!.h] ?? 0) + 1;
           const n = h.spec.name;
           p.victims[n] = (p.victims[n] ?? 0) + 1;
           p.favourite = Object.entries(p.victims).sort((a, b) => b[1] - a[1])[0][0];
@@ -474,7 +713,7 @@ export class NightSim {
           p.fullLoad = false;
         }
         this.ev.feed(`Banked ${p.bankRun.toFixed(1)} µL · total ${p.banked.toFixed(1)} µL`, 'good', p.id);
-        if (this.players.size > 1) this.ev.feed(`${p.name} banked ${p.bankRun.toFixed(1)} µL`, 'info');
+        if (this.players.size > 1 && !p.bot) this.ev.feed(`${p.name} banked ${p.bankRun.toFixed(1)} µL`, 'info');
         p.bankRun = 0;
       }
     }
@@ -499,7 +738,7 @@ export class NightSim {
       if (d > radius) {
         if (d < 40) {
           p.closest = Math.min(p.closest, d - radius);
-          this.ev.feed(`Close one! ${by.spec.name} missed by ${(d - radius).toFixed(1)} cm`, 'warn', p.id);
+          if (!p.bot) this.ev.feed(`Close one! ${this.whoIs(by)} missed by ${(d - radius).toFixed(1)} cm`, 'warn', p.id);
         }
         continue;
       }
@@ -532,14 +771,27 @@ export class NightSim {
     p.bankRun = 0;
     p.tox = 0;
     this.lastKiller.set(p.id, by.root.position.clone());
-    this.ev.kill({ victim: p.id, victimName: p.name, by: hIdx, weapon, lost, splat, at: v3(p.pos) });
+    if (hIdx >= 0) this.kills[hIdx] = (this.kills[hIdx] ?? 0) + 1;
+    const pl = this.pilots[hIdx];
+    this.ev.kill({ victim: p.id, victimName: p.name, by: hIdx, byPlayer: pl?.name, byId: pl?.id, weapon, lost, splat, at: v3(p.pos) });
+  }
+
+  /** "Dad", or "Sam (Dad)" when a player plays him. */
+  whoIs(h: Human): string {
+    const pl = this.pilots[this.humans.indexOf(h)];
+    return pl ? `${pl.name} (${h.spec.name})` : h.spec.name;
   }
 
   // ------------------------------------------------------------ results / state
-  results(): ResultRow[] {
-    return [...this.players.values()]
-      .map((p) => ({ id: p.id, name: p.name, skin: p.skin, banked: p.banked, drunk: p.drunk, bites: p.bites, deaths: p.deaths, closest: p.closest, favourite: p.favourite }))
-      .sort((a, b) => b.banked - a.banked);
+  results(): NightResults {
+    return {
+      mosquitoes: [...this.players.values()]
+        .map((p) => ({ id: p.id, name: p.name, skin: p.skin, banked: p.banked, drunk: p.drunk, bites: p.bites, deaths: p.deaths, closest: p.closest, favourite: p.favourite, ...(p.bot ? { bot: true } : {}) }))
+        .sort((a, b) => b.banked - a.banked),
+      humans: this.humans
+        .map((h, i) => ({ h: i, character: h.spec.name, id: this.pilots[i]?.id ?? '', name: this.pilots[i]?.name ?? '', kills: this.kills[i] ?? 0, bitten: this.bitten[i] ?? 0 }))
+        .sort((a, b) => b.kills - a.kills || a.bitten - b.bitten),
+    };
   }
 
   snapshot(): Snapshot {
@@ -548,8 +800,9 @@ export class NightSim {
       players: [...this.players.values()].map((p) => ({
         id: p.id, name: p.name, skin: p.skin, alive: p.alive, shield: p.shield > 0, tox: r2(p.tox),
         carried: r2(p.carried), banked: r2(p.banked), deaths: p.deaths, bites: p.bites, r: p.alive ? p.r : null,
+        ...(p.bot ? { bot: 1 as const } : {}),
       })),
-      humans: this.brains.map((b) => b.toNet()),
+      humans: this.brains.map((b, i) => ({ ...b.toNet(), k: this.kills[i] ?? 0 })),
       env: this.envNet(),
     };
   }
@@ -569,8 +822,15 @@ export class NightSim {
       h.arms.L.weight = h.arms.R.weight = 0;
       h.look.weight = 0;
       h.racketOut = false;
+      h.setStanding(false);
     }
     this.brains = this.humans.map((h) => new HumanBrain(h, this.host));
+    this.pilots.forEach((pl, i) => {
+      if (pl) {
+        pl.r = null;
+        this.brains[i].pilot = { id: pl.id, name: pl.name };
+      }
+    });
     this.planNight();
     for (const p of this.players.values()) {
       Object.assign(p, { carried: 0, banked: 0, drunk: 0, bites: 0, deaths: 0, closest: 99, favourite: '', victims: {}, bankRun: 0, tox: 0 });
@@ -580,3 +840,11 @@ export class NightSim {
 }
 
 export { airAt };
+
+/** One nav grid per house collider (built once, ~0.4 s). */
+const navs = new WeakMap<WorldCollider, NavGrid>();
+function navFor(c: WorldCollider, w: SimWorld): NavGrid {
+  let n = navs.get(c);
+  if (!n) navs.set(c, (n = new NavGrid(c, w.bounds, w.spawns)));
+  return n;
+}

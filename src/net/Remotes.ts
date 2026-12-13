@@ -39,6 +39,8 @@ export class Remotes {
   private list = new Map<string, Remote>();
   private frame = 0;
   showTags = true;
+  /** Off while not in play (menus, results). */
+  tagsHidden = false;
 
   constructor(private scene: THREE.Scene, private humans: Human[], private world: WorldCollider, private buzz: Buzz) {}
 
@@ -81,7 +83,7 @@ export class Remotes {
       }
       const v = s.pos.clone().add(new THREE.Vector3(0, 0.9, 0)).project(camera);
       const dist = camPos.distanceTo(s.pos);
-      const visible = this.showTags && v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1 && !r.occluded && dist < 700;
+      const visible = this.showTags && !this.tagsHidden && v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1 && !r.occluded && dist < 700;
       r.tag.style.opacity = visible ? String(Math.min(1, 1.6 - dist / 500)) : '0';
       if (visible) {
         r.tag.style.transform = `translate(${((v.x * 0.5 + 0.5) * w).toFixed(0)}px, ${((-v.y * 0.5 + 0.5) * h - 4).toFixed(0)}px) translate(-50%, -100%)`;

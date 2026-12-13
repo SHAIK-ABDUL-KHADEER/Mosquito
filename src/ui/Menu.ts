@@ -1,6 +1,7 @@
 import './menu.css';
 import type { MosquitoSkin } from '../player/MosquitoModel';
-import type { LobbyInfo } from '../net/protocol';
+import type { LobbyInfo, Role } from '../net/protocol';
+import { FAMILY } from '../humans/family';
 import { SPECIES_INFO } from './species';
 import { TOUCH } from '../core/device';
 import { settings, setSetting, resetSettings, onSettings, type Settings, type Quality } from './settings';
@@ -12,7 +13,15 @@ import { settings, setSetting, resetSettings, onSettings, type Settings, type Qu
  */
 
 export type Screen = 'main' | 'hangar' | 'settings' | 'lobby' | 'ready' | 'pause' | 'none';
-export type MenuChoice = { mode: 'solo' | 'quick' | 'create' | 'join'; code: string; name: string };
+export type MenuChoice = { mode: 'solo' | 'quick' | 'create' | 'join'; code: string; name: string; role: Role; human: number };
+
+/** What each person brings to the fight. */
+export const PEOPLE_INFO: Record<string, { where: string; kit: string }> = {
+  grandpa: { where: 'Asleep in bed', kit: 'Bare hands · plug-in repellent' },
+  dad: { where: 'On the sofa', kit: 'Bare hands · mosquito coil · ceiling fan' },
+  mum: { where: 'Cooking in the kitchen', kit: 'Bare hands · bug spray' },
+  teen: { where: 'At his desk', kit: 'Electric racket (long reach)' },
+};
 
 export interface MenuHooks {
   play(c: MenuChoice): void;
@@ -25,12 +34,26 @@ export interface MenuHooks {
   /** Click to fly / resume: needs this click for pointer lock. */
   fly(): void;
   ready(on: boolean): void;
+  /** Play as a mosquito or one of the people. */
+  side(role: Role, human: number): void;
   start(): void;
   leave(): void;
 }
 
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const k = (label: string) => `<span class="key">${label}</span>`;
+
+const HUMAN_CONTROLS: [string, string][] = [
+  [`${k('W')}${k('A')}${k('S')}${k('D')}`, 'Get up and walk'],
+  ['Mouse', 'Look'],
+  ['Left click', 'Swat (or swing the racket)'],
+  ['Right click', 'Clap both hands'],
+  [k('Q'), 'Slap whatever is biting you'],
+  [k('Shift'), 'Squint: zoom in to spot them'],
+  [k('E'), 'Switch the nearest lamp'],
+  [k('R'), 'Bug spray (Mum)'],
+  [k('G'), 'Coil, fan or repellent'],
+];
 
 const CONTROLS: [string, string][] = [
   [`${k('W')}${k('A')}${k('S')}${k('D')}`, 'Fly, or walk when landed'],
@@ -59,6 +82,8 @@ export class Menu {
   private hangarPick = 0;
   private level = 1;
   private accountName = '';
+  role: Role = localStorage.getItem('mosquito.role') === 'human' ? 'human' : 'mosquito';
+  human = Math.max(0, Math.min(FAMILY.length - 1, Number(localStorage.getItem('mosquito.human')) || 0));
 
   constructor(parent: HTMLElement, private hooks: MenuHooks, private skins: MosquitoSkin[], private skinIndex: number) {
     this.root = document.createElement('div');
@@ -72,6 +97,7 @@ export class Menu {
         </div>
         <div class="m-card glass">
           <label class="field"><span>Your name</span><input data-el="name" maxlength="16" placeholder="Mosquito" value="${esc(saved)}" spellcheck="false"></label>
+          <div class="side-pick" data-el="sideMain"></div>
           <button class="btn primary big" data-act="quick">Quick match<small>Join any open night</small></button>
           <div class="row2">
             <button class="btn" data-act="create">Private room</button>
@@ -125,6 +151,10 @@ export class Menu {
             <div><div class="l-kind" data-el="lKind"></div><div class="l-code" data-el="lCode"></div></div>
             <button class="btn small" data-act="copy" data-el="copyBtn">Copy code</button>
           </div>
+          <div class="side-pick" data-el="sideLobby"></div>
+          <div class="l-sec">The family</div>
+          <div class="l-people" data-el="lPeople"></div>
+          <div class="l-sec" data-el="lMosqTitle">Mosquitoes</div>
           <div class="l-players" data-el="lPlayers"></div>
           <div class="l-status" data-el="lStatus"></div>
           <div class="l-actions">
@@ -165,6 +195,8 @@ export class Menu {
     this.root.querySelectorAll<HTMLElement>('[data-el]').forEach((e) => (this.el[e.dataset.el!] = e));
 
     this.root.addEventListener('click', (e) => {
+      const side = (e.target as HTMLElement).closest<HTMLElement>('[data-side]');
+      if (side) return this.pickSide(side.dataset.side as Role, Number(side.dataset.h ?? this.human));
       const t = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-tab],[data-skin]');
       if (!t) {
         if (this.cur === 'ready') this.hooks.fly();
@@ -185,6 +217,7 @@ export class Menu {
     });
 
     this.buildHangar();
+    this.renderSides();
     this.settingsTab('controls');
     this.setSkin(skinIndex);
     window.setInterval(() => this.tickLobby(), 250);
@@ -235,7 +268,7 @@ export class Menu {
         localStorage.setItem('mosquito.name', name);
         const code = (this.el.code as HTMLInputElement).value.trim().toUpperCase();
         if (a === 'join' && code.length !== 4) return this.status('Type the 4-letter room code first', true);
-        this.hooks.play({ mode: a, code, name });
+        this.hooks.play({ mode: a, code, name, role: this.role, human: this.human });
         return;
       }
       case 'hangar': return this.show('hangar', true);
@@ -264,6 +297,38 @@ export class Menu {
         return;
       }
     }
+  }
+
+  // ------------------------------------------------------------------ sides
+  private pickSide(role: Role, h: number): void {
+    // in a room, a person someone else plays can't be taken
+    const taken = this.lobbyInfo?.players.find((p) => p.role === 'human' && p.h === h && p.id !== this.myId);
+    if (role === 'human' && taken && this.cur === 'lobby') return;
+    this.role = role;
+    if (role === 'human') this.human = h;
+    localStorage.setItem('mosquito.role', role);
+    localStorage.setItem('mosquito.human', String(this.human));
+    this.renderSides();
+    this.hooks.side(role, this.human);
+  }
+
+  /** The "play as" picker on the title and in the lobby. */
+  private renderSides(): void {
+    const info = this.lobbyInfo;
+    const html = (inLobby: boolean) => {
+      const takenBy = (h: number) => (inLobby ? info?.players.find((p) => p.role === 'human' && p.h === h && p.id !== this.myId)?.name : undefined);
+      const people = FAMILY.map((f, i) => {
+        const by = takenBy(i);
+        const on = this.role === 'human' && this.human === i;
+        return `<button class="person${on ? ' on' : ''}${by ? ' taken' : ''}" data-side="human" data-h="${i}" ${by ? 'disabled' : ''} title="${esc(PEOPLE_INFO[f.id]?.where ?? '')}"><b>${esc(f.name)}<small>${by ? `· ${esc(by)}` : `· ${esc(PEOPLE_INFO[f.id]?.where ?? '')}`}</small></b><i>${esc(PEOPLE_INFO[f.id]?.kit ?? '')}</i></button>`;
+      }).join('');
+      return `<div class="sp-label">Play as</div>
+        <div class="sp-roles"><button class="${this.role === 'mosquito' ? 'on' : ''}" data-side="mosquito"><b>Mosquito</b><small>Drink the most blood</small></button><button class="${this.role === 'human' ? 'on' : ''}" data-side="human"><b>Human</b><small>Kill the most mosquitoes</small></button></div>
+        ${this.role === 'human' && !inLobby ? `<div class="sp-people">${people}</div>` : ''}`;
+    };
+    this.root.classList.toggle('role-human', this.role === 'human');
+    this.el.sideMain.innerHTML = html(false);
+    this.el.sideLobby.innerHTML = html(true);
   }
 
   status(text: string, bad = false): void {
@@ -357,7 +422,8 @@ export class Menu {
     } else if (tab === 'interface') {
       html = toggle('nameTags', 'Name tags over other players') + toggle('minimap', 'Minimap') + toggle('showFps', 'Frame rate counter');
     } else {
-      html = `<div class="keys-list">${CONTROLS.map(([a, b]) => `<div><span class="kk">${a}</span><span>${b}</span></div>`).join('')}</div>`;
+      const list = (rows: [string, string][]) => rows.map(([a, b]) => `<div><span class="kk">${a}</span><span>${b}</span></div>`).join('');
+      html = `<div class="keys-list"><div class="kl-title">As a mosquito</div>${list(CONTROLS)}<div class="kl-title">As a human</div>${list(HUMAN_CONTROLS)}</div>`;
     }
     this.el.sBody.innerHTML = html;
     this.el.sBody.querySelectorAll<HTMLInputElement>('[data-set]').forEach((inp) => {
@@ -394,13 +460,28 @@ export class Menu {
     const info = this.lobbyInfo;
     if (!info) return;
     this.lobbyAt = performance.now();
-    this.el.lKind.textContent = info.quick ? 'Quick match · up to 8' : 'Private room · share the code';
+    this.el.lKind.textContent = info.quick ? 'Quick match · 16 mosquitoes vs the family' : 'Private room · share the code';
+    const me = info.players.find((p) => p.id === this.myId);
+    if (me && (me.role !== this.role || (me.role === 'human' && me.h !== this.human))) {
+      // the room put me somewhere else (the person I wanted was taken)
+      this.role = me.role;
+      if (me.role === 'human') this.human = me.h;
+    }
+    this.renderSides();
+    this.el.lPeople.innerHTML = FAMILY.map((f, i) => {
+      const p = info.players.find((x) => x.role === 'human' && x.h === i);
+      // a free person can be taken by clicking them
+      const free = !p || p.id === this.myId;
+      return `<button class="l-person${p ? ' played' : ''}${p?.id === this.myId ? ' me' : ''}${p?.ready ? ' ready' : ''}" ${free ? `data-side="human" data-h="${i}"` : 'disabled'} title="${esc(PEOPLE_INFO[f.id]?.kit ?? '')}"><b>${esc(f.name)}</b><small>${p ? esc(p.name) + (p.id === info.host ? ' · HOST' : '') : free ? 'AI · click to play' : 'AI'}</small>${p ? `<u>${p.ready ? 'Ready' : 'Not ready'}</u>` : `<i>${esc(PEOPLE_INFO[f.id]?.kit ?? '')}</i>`}</button>`;
+    }).join('');
+    const mosq = info.players.filter((p) => p.role !== 'human');
+    this.el.lMosqTitle.textContent = `Mosquitoes · ${mosq.length} ${mosq.length === 1 ? 'player' : 'players'} + ${info.bots} bots`;
     const slots: string[] = [];
-    for (let i = 0; i < 8; i++) {
-      const p = info.players[i];
+    for (let i = 0; i < Math.max(4, Math.min(16, mosq.length + 1)); i++) {
+      const p = mosq[i];
       if (!p) {
-        slots.push(`<div class="l-slot empty"><i></i><span>Waiting for a mosquito…</span></div>`);
-        continue;
+        slots.push(`<div class="l-slot empty"><i></i><span>${info.bots} empty slots fly as bots</span></div>`);
+        break;
       }
       const s = this.skins[p.skin % this.skins.length];
       const img = this.thumbs[p.skin % this.skins.length];
@@ -427,7 +508,7 @@ export class Menu {
     if (info.phase === 'countdown') text = `<b class="count">${left}</b> Night falls in ${left} s`;
     else if (info.phase === 'dawn') text = `The last night is ending · back in ${left} s`;
     else if (info.phase === 'night') text = 'A night is underway: you can fly in now';
-    else if (info.quick) text = n < 2 ? 'Waiting for another mosquito… press Ready to start alone' : `${ready} of ${n} ready`;
+    else if (info.quick) text = n < 2 ? 'Press Ready to start now: bots fill every empty slot' : `${ready} of ${n} ready`;
     else text = info.host === this.myId ? `${ready} of ${n} ready · start when you like` : `${ready} of ${n} ready · waiting for the host`;
     this.el.lStatus.innerHTML = text;
     this.el.lStatus.classList.toggle('counting', info.phase === 'countdown');
@@ -436,8 +517,21 @@ export class Menu {
   // ------------------------------------------------------------------ ready / pause
   setReadyScreen(opts: { online: boolean; code: string; resume: boolean }): void {
     this.el.rTitle.textContent = opts.resume ? 'BACK TO THE NIGHT' : 'NIGHT FALLS';
-    this.el.rSub.innerHTML = opts.online ? `Room <b>${esc(opts.code)}</b> · the family is going to bed` : 'Solo night · the family is going to bed';
-    this.el.flyBtn.textContent = `${TOUCH ? 'Tap' : 'Click'} to ${opts.resume ? 'resume' : 'fly'}`;
+    const asHuman = this.role === 'human';
+    const who = FAMILY[this.human]?.name ?? '';
+    this.el.rSub.innerHTML = (opts.online ? `Room <b>${esc(opts.code)}</b> · ` : 'Solo night · ') + (asHuman ? `you are <b>${esc(who)}</b> · 16 mosquitoes are coming` : 'the family is going to bed');
+    this.el.flyBtn.textContent = `${TOUCH ? 'Tap' : 'Click'} to ${opts.resume ? 'resume' : asHuman ? 'play' : 'fly'}`;
+    const humanTips = [
+      'Listen: the whine gets louder as one comes close.',
+      'Hold Shift to squint. The crosshair turns red on a mosquito in reach.',
+      'Something biting you? Q slaps the spot.',
+      'Lights help you see them. E switches the nearest lamp.',
+      'They bank blood at the bucket in the bathroom: wait for them there.',
+    ];
+    if (asHuman) {
+      this.el.rTip.textContent = `Tip · ${humanTips[this.tick++ % humanTips.length]}`;
+      return;
+    }
     const tips = [
       'Bare skin only: clothes are too thick to bite through.',
       'Sleeping people notice less. Grandpa is a heavy sleeper.',
