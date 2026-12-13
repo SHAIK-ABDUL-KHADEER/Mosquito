@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import * as TX from '../world/textures';
-import { addSkinScattering, clothMaterial, hairMaterial } from './realism';
+import { eyesFromModel, garmentFromModel, skinFromModel, strandsFromModel } from './realism';
 
 /**
- * A human in the house: the Blender-built body (public/models/human.glb,
- * made by blender/build_human.py) dressed per person, posed by clips, with
+ * A human in the house: one MPFB-built person per model
+ * (public/models/humans/<id>.glb, made by blender/build_family.py) with
+ * skin, hair and clothes textures, posed by clips, with
  * arms and head driven by IK on top (reach, slap, clap, scratch, look).
  * Also provides collision capsules and precise hit tests so mosquitoes can
  * land on (and bite) the skin.
@@ -47,21 +47,76 @@ export interface HumanSpec {
   tools?: ('spray' | 'coil' | 'fan' | 'repellent')[];
 }
 
-const MODEL_HEIGHT = 1.77; // metres, the base mesh
 const CM = 100;
-
-let asset: GLTF | null = null;
-export async function preloadHuman(url = '/models/human.glb', onProgress?: (e: ProgressEvent) => void): Promise<void> {
-  if (!asset) asset = await new GLTFLoader().loadAsync(url, onProgress);
-}
-
-/** Server side: parse the GLB bytes directly (no fetch, no textures). */
-export async function loadHumanFromBuffer(buf: ArrayBuffer): Promise<void> {
-  if (!asset) asset = await new GLTFLoader().parseAsync(buf, '');
-}
-
 /** Running without a browser (the game server): skip materials and textures. */
 const HEADLESS = typeof document === 'undefined';
+
+const assets = new Map<string, GLTF>();
+const GUESS_BYTES = 1_700_000;
+
+/** Browser: load each person's model; progress is reported for all of them together. */
+export async function preloadHumans(ids: string[], onProgress?: (e: ProgressEvent) => void): Promise<void> {
+  const got: Record<string, [number, number]> = {};
+  const report = () => {
+    let loaded = 0, total = 0;
+    for (const id of ids) {
+      const [l, t] = got[id] ?? [0, GUESS_BYTES];
+      loaded += l;
+      total += t;
+    }
+    onProgress?.({ loaded, total, lengthComputable: true } as ProgressEvent);
+  };
+  await Promise.all(ids.map(async (id) => {
+    if (assets.has(id)) return;
+    const g = await new GLTFLoader().loadAsync(`/models/humans/${id}.glb`, (e) => {
+      got[id] = [e.loaded, e.lengthComputable && e.total ? e.total : GUESS_BYTES];
+      report();
+    });
+    assets.set(id, g);
+  }));
+}
+
+/** Server side: parse one person's GLB bytes, without its textures (no image decoder there). */
+export async function loadHumanFromBuffer(id: string, buf: ArrayBuffer): Promise<void> {
+  if (!assets.has(id)) assets.set(id, await new GLTFLoader().parseAsync(HEADLESS ? stripTextures(buf) : buf, ''));
+}
+
+/** The same GLB with images, textures and samplers removed from its JSON chunk. */
+function stripTextures(buf: ArrayBuffer): ArrayBuffer {
+  const dv = new DataView(buf);
+  const jsonLen = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
+  delete json.images;
+  delete json.textures;
+  delete json.samplers;
+  for (const m of json.materials ?? []) {
+    if (m.pbrMetallicRoughness) {
+      delete m.pbrMetallicRoughness.baseColorTexture;
+      delete m.pbrMetallicRoughness.metallicRoughnessTexture;
+    }
+    delete m.normalTexture;
+    delete m.occlusionTexture;
+    delete m.emissiveTexture;
+    delete m.extensions;
+  }
+  for (const k of ['extensionsUsed', 'extensionsRequired']) {
+    if (json[k]) json[k] = json[k].filter((e: string) => !/texture|materials/i.test(e));
+  }
+  const enc = new TextEncoder().encode(JSON.stringify(json));
+  const jb = new Uint8Array(Math.ceil(enc.length / 4) * 4).fill(0x20);
+  jb.set(enc);
+  const rest = new Uint8Array(buf, 20 + jsonLen); // the BIN chunk, header included
+  const out = new Uint8Array(20 + jb.length + rest.length);
+  const o = new DataView(out.buffer);
+  o.setUint32(0, 0x46546c67, true); // "glTF"
+  o.setUint32(4, 2, true);
+  o.setUint32(8, out.length, true);
+  o.setUint32(12, jb.length, true);
+  o.setUint32(16, 0x4e4f534a, true); // "JSON"
+  out.set(jb, 20);
+  out.set(rest, 20 + jb.length);
+  return out.buffer;
+}
 
 /** "Dad's left forearm", "Mum's face". */
 export function describePart(name: string, bone: string): string {
@@ -135,56 +190,17 @@ function skinTextures() {
   return skinTex;
 }
 
-let hairTex: THREE.Texture | null = null;
-function hairTexture() {
-  if (hairTex) return hairTex;
-  const [c, g] = canvas(256);
-  g.fillStyle = '#9a9a9a';
-  g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 900; i++) {
-    const x = Math.random() * 256, v = 90 + Math.random() * 165;
-    g.strokeStyle = `rgba(${v},${v},${v},0.5)`;
-    g.lineWidth = 0.6 + Math.random();
-    g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + 6, 90, x - 6, 170, x + 3, 256); g.stroke();
-  }
-  hairTex = repeatTex(c, 0.03, true);
-  return hairTex;
-}
-
-function patterned(g: Garment): TX.TextureSet {
-  const col = new THREE.Color(g.color);
-  const rgb: [number, number, number] = [col.r * 255, col.g * 255, col.b * 255].map((v) => Math.round(Math.pow(v / 255, 1 / 2.2) * 255)) as [number, number, number];
-  const set = TX.fabric(rgb, 1, (rgb[0] + rgb[2]) % 17);
-  for (const t of [set.map, set.bump]) if (t) t.repeat.set(25, 25);
-  if (!g.pattern || g.pattern === 'plain') return set;
-  const [c, gx] = canvas(256);
-  gx.fillStyle = g.color;
-  gx.fillRect(0, 0, 256, 256);
-  gx.fillStyle = g.color2 ?? '#ffffff';
-  gx.globalAlpha = 0.55;
-  if (g.pattern === 'check') {
-    for (let i = 0; i < 256; i += 64) { gx.fillRect(i, 0, 22, 256); gx.fillRect(0, i, 256, 22); }
-    gx.globalAlpha = 0.25;
-    for (let i = 32; i < 256; i += 64) { gx.fillRect(i, 0, 6, 256); gx.fillRect(0, i, 256, 6); }
-  } else {
-    for (let i = 0; i < 256; i += 32) gx.fillRect(0, i, 256, 10);
-  }
-  set.map = repeatTex(c, 0.12, true);
-  return set;
-}
-
-function makeSkin(tone: string): THREE.MeshPhysicalMaterial {
-  const t = skinTextures();
-  const col = new THREE.Color(tone);
-  const m = new THREE.MeshPhysicalMaterial({
-    color: col, map: t.map, bumpMap: t.bump, bumpScale: 0.6, roughness: 0.52,
-    // skin's specular is weak (F0 ≈ 0.028) and slightly oily
-    specularIntensity: 0.55,
-    sheen: 0.35, sheenRoughness: 0.5, sheenColor: col.clone().lerp(new THREE.Color(0.9, 0.35, 0.3), 0.6).multiplyScalar(0.4),
-    clearcoat: 0.12, clearcoatRoughness: 0.45,
-  });
-  addSkinScattering(m);
-  return m;
+function racketMaterial(name: string): THREE.Material {
+  if (name === 'RacketFrame') return new THREE.MeshStandardMaterial({ color: 0xf2c21b, roughness: 0.35 });
+  const [c, g] = canvas(128);
+  g.clearRect(0, 0, 128, 128);
+  g.strokeStyle = 'rgba(200,205,210,1)';
+  g.lineWidth = 1.2;
+  for (let i = 0; i <= 128; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 128); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(128, i); g.stroke(); }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(6, 6);
+  return new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: 0.3, metalness: 0.8, roughness: 0.4, side: THREE.DoubleSide });
 }
 
 // ------------------------------------------------------------------ IK helpers
@@ -282,21 +298,21 @@ export class Human {
   private can: THREE.Group | null = null;
 
   constructor(readonly spec: HumanSpec, spot: { pos: THREE.Vector3; facing: number }) {
-    if (!asset) throw new Error('preloadHuman() must finish first');
-    this.scale = spec.height / MODEL_HEIGHT;
+    const asset = assets.get(spec.id);
+    if (!asset) throw new Error(`preloadHumans() must load ${spec.id} first`);
+    this.scale = 1; // each model is built at the person's real height
     this.model = cloneSkinned(asset.scene);
-    this.model.scale.setScalar(CM * this.scale);
+    this.model.scale.setScalar(CM);
     this.inner.add(this.model);
     this.root.add(this.inner);
     this.root.name = `Human_${spec.id}`;
-    this.root.position.set(spot.pos.x, 0, spot.pos.z);
-    this.root.rotation.y = spot.facing;
-    this.place(spot);
-
     this.model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones[o.name] = o as THREE.Bone;
       if ((o as THREE.SkinnedMesh).isSkinnedMesh) this.meshes.push(o as THREE.SkinnedMesh);
     });
+    this.root.position.set(spot.pos.x, 0, spot.pos.z);
+    this.root.rotation.y = spot.facing;
+    this.place(spot);
     if (!HEADLESS) {
       this.dress();
       if (spec.tools?.includes('spray')) this.buildCan();
@@ -330,14 +346,21 @@ export class Human {
   }
 
   // ------------------------------------------------------------ setup
+  /** Rest-pose height of a bone above the feet (cm). */
+  private restHeight(bone: string): number {
+    this.model.updateMatrixWorld(true);
+    const w = this.bones[bone].getWorldPosition(new THREE.Vector3());
+    return this.model.worldToLocal(w).y * CM;
+  }
+
   private place(spot: { pos: THREE.Vector3; facing: number }) {
-    const s = this.scale;
+    const hips = this.restHeight('hips');
     switch (this.spec.pose) {
       case 'sofa':
-        this.inner.position.set(0, 48 + 9 - 95 * s, -10);
+        this.inner.position.set(0, 48 + 9 - hips, -10);
         break;
       case 'desk':
-        this.inner.position.set(0, 48 + 9 - 95 * s, -6);
+        this.inner.position.set(0, 48 + 9 - hips, -6);
         break;
       case 'cook':
         this.inner.position.set(0, 0, 0);
@@ -345,69 +368,34 @@ export class Human {
       case 'sleep': {
         // lie on the back, head on the pillow (north of the marker), on top of the duvet
         this.inner.rotation.x = -Math.PI / 2;
-        this.inner.position.set(0, spot.pos.y + 10, -55 + 165.5 * s);
+        this.inner.position.set(0, spot.pos.y + 10, -55 + this.restHeight('lid_L') + 2);
         break;
       }
     }
   }
 
   private dress() {
-    const sp = this.spec;
-    const skin = makeSkin(sp.skin);
-    const lipCol = new THREE.Color(sp.skin).lerp(new THREE.Color('#8a2f2c'), 0.35).multiplyScalar(0.85);
-    const lips = makeSkin('#' + lipCol.getHexString());
-    lips.roughness = 0.32;
-    lips.clearcoat = 0.4;
-    const hair = hairMaterial(sp.hairColor, hairTexture());
-    const cloth: Record<string, THREE.Material> = {};
-    const garment = (z: Zone) => {
-      const g = sp.clothes[z];
-      if (!g) return skin;
-      const key = `${g.color}:${g.pattern ?? ''}:${g.color2 ?? ''}`;
-      if (!cloth[key]) {
-        const set = patterned(g);
-        cloth[key] = clothMaterial(set.map, set.bump ?? null, g.color);
-      }
-      return cloth[key];
-    };
-    const byName: Record<string, THREE.Material> = {
-      Skin: skin, Lips: lips, Brow: hair,
-      Sclera: new THREE.MeshPhysicalMaterial({ color: 0xe9e3dc, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.02 }),
-      Iris: new THREE.MeshPhysicalMaterial({ color: sp.iris, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.02 }),
-      Pupil: new THREE.MeshPhysicalMaterial({ color: 0x050505, roughness: 0.1, clearcoat: 1 }),
-      RacketFrame: new THREE.MeshStandardMaterial({ color: 0xf2c21b, roughness: 0.35 }),
-      RacketNet: (() => {
-        const [c, g] = canvas(128);
-        g.clearRect(0, 0, 128, 128);
-        g.strokeStyle = 'rgba(200,205,210,1)';
-        g.lineWidth = 1.2;
-        for (let i = 0; i <= 128; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 128); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(128, i); g.stroke(); }
-        const t = repeatTex(c, 0.035, true);
-        return new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: 0.3, metalness: 0.8, roughness: 0.4, side: THREE.DoubleSide });
-      })(),
-    };
+    const made: Record<string, THREE.Material> = {};
+    const once = (key: string, make: () => THREE.Material) => (made[key] ??= make());
+    const pores = skinTextures().bump;
+    pores.repeat.set(40, 40);
     for (const m of this.meshes) {
-      const name = ((m.material as THREE.Material).name || '').replace(/^HU_/, '');
+      const src = m.material as THREE.MeshStandardMaterial;
+      const name = (src.name || '').replace(/^HU_/, '');
       m.userData.zone = name;
       m.castShadow = true;
       m.receiveShadow = true;
       m.frustumCulled = false;
-      if (name.startsWith('Hair')) {
-        m.visible = name === sp.hair;
-        m.material = hair;
-        continue;
-      }
       if (name.startsWith('Racket')) {
         this.racketMeshes.push(m);
         m.visible = false;
-      }
-      m.material = byName[name] ?? garment(name as Zone);
-      // influence of the body-shape morph targets
-      const dict = m.morphTargetDictionary;
-      if (dict && m.morphTargetInfluences) {
-        if (dict.Female !== undefined) m.morphTargetInfluences[dict.Female] = sp.female;
-        if (dict.Heavy !== undefined) m.morphTargetInfluences[dict.Heavy] = sp.heavy;
-      }
+        m.material = once(name, () => racketMaterial(name));
+      } else if (name === 'Eyes') m.material = once(name, () => eyesFromModel(src));
+      else if (name === 'Hair' || name === 'Brow' || name === 'Lashes') {
+        m.material = once(name, () => strandsFromModel(src, name));
+        m.castShadow = name === 'Hair';
+      } else if (name === 'Cloth') m.material = once(name, () => garmentFromModel(src));
+      else m.material = once('skin', () => skinFromModel(src, pores)); // every body zone shares the skin
     }
   }
 

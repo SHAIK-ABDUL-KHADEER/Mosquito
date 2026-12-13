@@ -53,6 +53,10 @@ On phones and tablets (touch screens) the game shows on-screen controls instead:
 - **Full-tank bonus**: bank a completely full belly in one trip for +20%.
 - **Medals** at dawn: Queen of the night, Blood bank, Untouchable, Close shave, Serial biter and more.
 
+## Rebuilding the family
+
+The people are made with [MPFB](https://static.makehumancommunity.org/mpfb.html), the MakeHuman add-on for Blender, and the MakeHuman system asset pack (skins, eyes, hair, clothes), all CC0. To change them: install MPFB from Blender's extensions (Get Extensions → "MPFB"), unpack `makehuman_system_assets_cc0.zip` into MPFB's user data folder, edit `PEOPLE` in `blender/build_family.py` and run it in Blender. Keep the clothing zones in `src/humans/family.ts` in step with the garments (they decide where a bite lands on skin). The server loads the same GLBs without their textures.
+
 ## Deploy to Render
 
 The repo has a Render Blueprint (`render.yaml`): one web service (game + API + rooms) and a Postgres database for accounts.
@@ -67,13 +71,14 @@ Notes: free web services sleep after 15 minutes without visitors (the first visi
 - [x] Phase 0–1: project setup, flight, landing, walking on any surface, test bedroom, HUD, post-processing
 - [x] Phase 2: Blender mosquito (blender/build_mosquito.py → public/models/mosquito.glb): rigged, 6 clips, engorged shape key, 5 species skins
 - [x] Phase 3: full house (blender/build_house.py → public/models/house.glb): living room, kitchen, bedroom, bathroom, hallway; 12 lights, spawn/nest/human markers, eye adaptation, ambient occlusion
-- [x] Phase 4: the family (blender/build_human.py → public/models/human.glb): 4 people dressed per person, 8 pose clips + code IK (slap, clap, racket, scratch, lamp, head look); hearing/touch/sight AI; biting bare skin, swats and death, banking blood in the bathroom bucket, 6-minute night with dawn results
+- [x] Phase 4: the family: 4 people, 8 pose clips + code IK (slap, clap, racket, scratch, lamp, head look); hearing/touch/sight AI; biting bare skin, swats and death, banking blood in the bathroom bucket, 6-minute night with dawn results
 - [x] Phase 5: multiplayer: Colyseus rooms (quick match, private 4-letter codes, 8 players), the server runs the family and counts every drop; smooth remote mosquitoes with name tags and 3D buzz, scoreboard, shared kill feed, dawn ranking and automatic next night
 - [x] Phase 6: UI: loading screen with progress, title, hangar with species portraits and facts, settings, room lobby (ready-up, host start, countdown), pause menu, minimap
 - [x] Phase 7: 14 species (unlocked by level), the family's spray / coil / fan / repellent, fumes, power cuts, sweet blood, dawn rush, full-tank bonus, medals
 - [x] Accounts, XP and levels, friends with online status, join and invite
 - [x] Phones and tablets: touch controls, responsive menus and HUD, lighter graphics by default
 - [x] More natural shading: skin light scattering, fabric sheen and folds, hair highlights, AgX tone mapping
+- [x] Realistic family built with MPFB (MakeHuman): real faces, skin textures, hair, eyes, brows, lashes and fitted clothes
 - [x] Deploy: production server (`server/main.ts`), Render Blueprint
 
 ## Code map
@@ -105,7 +110,8 @@ Notes: free web services sleep after 15 minutes without visitors (the first visi
 - `blender/build_mosquito.py`: builds the mosquito in Blender and exports the GLB (re-run after edits)
 - `blender/build_house.py`: builds the house (metres, real scale) with markers for lights, spawns, nest, humans, rooms; exports the GLB
 - `src/player/ChaseCamera.ts`: third-person camera with wall collision
-- `blender/build_human.py`: builds the rigged human (skeleton, body, head, eyes, hair styles, racket, Female/Heavy shapes, 8 clips) and exports human.glb
+- `blender/build_family.py`: builds the family with MPFB (body from age/weight/height settings, skin, eyes, brows, lashes, hair, a garment trimmed and recoloured per person), moves each onto the game skeleton and exports `public/models/humans/<id>.glb` with the pose clips
+- `blender/build_human.py`: the game skeleton and the 8 pose clips (used by build_family.py); run on its own it still builds the old procedural mannequin
 - `src/humans/Human.ts`: one person: clothes/skin materials, clips, arm/head IK, eyelids, body capsules and exact skin hit tests
 - `src/humans/HumanBrain.ts`: senses (buzz, touch, sight in light), calm/annoyed/hunting, slaps, claps, racket swings, scratching, waking and the lamp
 - `src/humans/family.ts`: who is in the house, where, and what they wear

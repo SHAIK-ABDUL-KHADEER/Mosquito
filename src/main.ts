@@ -1,7 +1,8 @@
 import { Game } from './core/Game';
 import { MosquitoModel } from './player/MosquitoModel';
 import { preloadHouse } from './world/House';
-import { preloadHuman } from './humans/Human';
+import { preloadHumans } from './humans/Human';
+import { FAMILY } from './humans/family';
 
 /** The loading screen lives in index.html so it shows before any script runs. */
 const ui = {
@@ -25,7 +26,7 @@ const nextFrame = () => new Promise<void>((r) => {
 async function boot() {
   const app = document.getElementById('app')!;
   // downloads: 0–70 %, weighted by size (fallback sizes when the server sends no length)
-  const files = { mosquito: { got: 0, total: 830_000 }, house: { got: 0, total: 3_900_000 }, human: { got: 0, total: 3_100_000 } };
+  const files = { mosquito: { got: 0, total: 830_000 }, house: { got: 0, total: 3_900_000 }, human: { got: 0, total: 6_800_000 } };
   const track = (k: keyof typeof files) => (e: ProgressEvent) => {
     files[k].got = e.loaded;
     if (e.lengthComputable && e.total) files[k].total = e.total;
@@ -34,7 +35,7 @@ async function boot() {
     stage('Downloading the house', f * 0.7);
   };
   stage('Downloading the house', 0.02);
-  await Promise.all([MosquitoModel.preload(undefined, track('mosquito')), preloadHouse(undefined, track('house')), preloadHuman(undefined, track('human'))]);
+  await Promise.all([MosquitoModel.preload(undefined, track('mosquito')), preloadHouse(undefined, track('house')), preloadHumans(FAMILY.map((f) => f.id), track('human'))]);
   stage('Furnishing the rooms', 0.74);
   await nextFrame();
   const game = new Game(app);

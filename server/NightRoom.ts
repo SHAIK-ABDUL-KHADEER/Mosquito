@@ -29,7 +29,7 @@ function loadAssets(): Promise<HouseMarkers> {
       const b = fs.readFileSync(path.join(dir, f));
       return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
     };
-    await loadHumanFromBuffer(read('human.glb'));
+    for (const f of FAMILY) await loadHumanFromBuffer(f.id, read(`humans/${f.id}.glb`));
     const gltf = await new GLTFLoader().parseAsync(read('house.glb'), '');
     gltf.scene.scale.setScalar(M_TO_CM);
     gltf.scene.updateMatrixWorld(true);

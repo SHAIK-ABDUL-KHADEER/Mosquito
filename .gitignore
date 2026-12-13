@@ -12,3 +12,6 @@ data/
 # editor / assistant local settings
 .claude/
 launch.json
+blender/family_textures/
+blender/family.blend
+__pycache__/

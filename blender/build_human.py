@@ -1143,4 +1143,5 @@ def main():
             "glb_kb": round(os.path.getsize(GLB_PATH) / 1024, 1)}
 
 
-RESULT = main()
+if __name__ == "__main__":
+    RESULT = main()

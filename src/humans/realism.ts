@@ -111,3 +111,46 @@ export function hairMaterial(color: string, tex: THREE.Texture): THREE.MeshPhysi
     specularIntensity: 0.45,
   });
 }
+
+// ------------------------------------------------------------------ MPFB people (textures come with the model)
+type Textured = THREE.MeshStandardMaterial;
+
+/** Real skin texture from the model, plus scattering, a faint oily sheen and tiled pores for close-ups. */
+export function skinFromModel(src: Textured, pores: THREE.Texture | null): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({
+    map: src.map, color: 0xffffff,
+    bumpMap: pores, bumpScale: 0.45,
+    roughness: 0.5, specularIntensity: 0.5,
+    sheen: 0.3, sheenRoughness: 0.5, sheenColor: new THREE.Color(0.32, 0.12, 0.1),
+    clearcoat: 0.1, clearcoatRoughness: 0.45,
+  });
+  addSkinScattering(m);
+  return m;
+}
+
+/** A garment: its own colour and fold normals, cotton sheen on top. */
+export function garmentFromModel(src: Textured): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({
+    map: src.map, normalMap: src.normalMap ?? foldNormals(), normalScale: new THREE.Vector2(1, 1),
+    roughness: 0.92, metalness: 0,
+    // a faint grazing sheen: strong sheen washes dark cotton out to grey
+    sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color(0.12, 0.12, 0.12),
+    specularIntensity: 0.2, side: THREE.DoubleSide,
+  });
+}
+
+/** Hair, brows and lashes: alpha-cut strand cards, both sides drawn. */
+export function strandsFromModel(src: Textured, kind: 'Hair' | 'Brow' | 'Lashes'): THREE.MeshPhysicalMaterial {
+  const hair = kind === 'Hair';
+  return new THREE.MeshPhysicalMaterial({
+    map: src.map, alphaTest: kind === 'Lashes' ? 0.25 : 0.4, side: THREE.DoubleSide,
+    roughness: hair ? 0.5 : 0.7, specularIntensity: hair ? 0.45 : 0.2,
+    anisotropy: hair ? 0.6 : 0, anisotropyRotation: Math.PI / 2,
+    sheen: hair ? 0.5 : 0, sheenRoughness: 0.35, sheenColor: new THREE.Color(0.35, 0.32, 0.3),
+  });
+}
+
+/** Wet, clear eyes. */
+export function eyesFromModel(src: Textured): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({ map: src.map, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, specularIntensity: 0.8 });
+}

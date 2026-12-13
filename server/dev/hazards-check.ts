@@ -9,7 +9,7 @@ import { airAt } from '../../src/sim/Hazards';
 import { M_TO_CM, markerWorld, readMarkers } from '../../src/sim/world';
 
 const read = (f: string) => { const b = fs.readFileSync('public/models/' + f); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer; };
-await loadHumanFromBuffer(read('human.glb'));
+for (const f of FAMILY) await loadHumanFromBuffer(f.id, read(`humans/${f.id}.glb`));
 const g = await new GLTFLoader().parseAsync(read('house.glb'), '');
 g.scene.scale.setScalar(M_TO_CM); g.scene.updateMatrixWorld(true);
 const world = markerWorld(readMarkers(g.scene));
